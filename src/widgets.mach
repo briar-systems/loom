@@ -23,6 +23,7 @@ fwd loom.widgets.field.Complete;
 fwd loom.widgets.confirm.confirm;
 fwd loom.widgets.confirm.Answer;
 fwd loom.widgets.picker.picker;
+fwd loom.widgets.picker.checklist;
 
 fwd loom.widgets.rows;
 fwd loom.widgets.tree;

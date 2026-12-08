@@ -3,7 +3,9 @@
 # the caller draws the picker while its flag is set. typing narrows the list
 # to the options holding the typed text, any case, backspace widens it, the
 # arrows and page keys move the selection, enter chooses and escape closes
-# without choosing. the selection starts on the current choice.
+# without choosing. the selection starts on the current choice. a checklist
+# is the same popup that stays open on enter, its text and selection kept, so
+# a caller toggles one option after another and escape is done.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -127,6 +129,24 @@ fun close(u: *ui.Ui, id: u64, open: *bool) {
 # open:    whether it is open, cleared when it closes
 # ret:     the response: activated when an option was chosen, changed when the choice changed
 pub fun picker(u: *ui.Ui, key: str, title: str, options: *str, n: usize, choice: *usize, open: *bool) ui.Response {
+    ret popup(u, key, title, options, n, choice, open, false);
+}
+
+# a popup list of options that stays open on enter while open is set, for toggling one after another
+# ---
+# u:       the ui to draw into
+# key:     the checklist's id
+# title:   its title
+# options: the options, which the caller may relabel between frames
+# n:       how many
+# choice:  the option enter was pressed on, set each time
+# open:    whether it is open, cleared when escape closes it
+# ret:     the response: activated on each enter, the narrowing text and selection kept
+pub fun checklist(u: *ui.Ui, key: str, title: str, options: *str, n: usize, choice: *usize, open: *bool) ui.Response {
+    ret popup(u, key, title, options, n, choice, open, true);
+}
+
+fun popup(u: *ui.Ui, key: str, title: str, options: *str, n: usize, choice: *usize, open: *bool, stays: bool) ui.Response {
     var out: ui.Response;
     if (!@open) { ret out; }
 
@@ -196,7 +216,7 @@ pub fun picker(u: *ui.Ui, key: str, title: str, options: *str, n: usize, choice:
         out.changed   = chosen != @choice;
         out.activated = true;
         @choice       = chosen;
-        close(u, m.id, open);
+        if (!stays) { close(u, m.id, open); }
     }
     or (gone) { close(u, m.id, open); }
 
@@ -245,6 +265,42 @@ test picker__narrows_moves_and_chooses {
     ks[0] = paint.press(io.KEY_ESCAPE);
     frame(?u, ?ks[0], 1, ?choice, ?open);
     if (open || choice != 1) { ret 5; }
+
+    ui.free(?u);
+}
+
+#[testing]
+fun frame_many(u: *ui.Ui, ks: *io.Key, n: usize, choice: *usize, open: *bool) ui.Response {
+    ui.begin(u, paint.keys(ks, n));
+    val rs: ui.Response = checklist(u, "c", "kinds", ?OPTIONS[0], 4, choice, open);
+    ui.end(u);
+
+    ret rs;
+}
+
+test checklist__stays_open_keeping_its_text {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var choice: usize = 0;
+    var open:   bool  = true;
+    var ks:     [3]io.Key;
+    frame_many(?u, ?ks[0], 0, ?choice, ?open);
+    frame_many(?u, ?ks[0], 0, ?choice, ?open);
+
+    # "sh" narrows to shared, enter reports it and the popup stays narrowed
+    ks[0] = paint.press('s');
+    ks[1] = paint.press('h');
+    ks[2] = paint.press(io.KEY_ENTER);
+    val rs: ui.Response = frame_many(?u, ?ks[0], 3, ?choice, ?open);
+    if (!rs.activated || choice != 1 || !open) { ret 2; }
+    frame_many(?u, ?ks[0], 0, ?choice, ?open);
+    if (paint.screen_has(?u, "static") || !paint.screen_has(?u, "/ sh")) { ret 3; }
+
+    ks[0] = paint.press(io.KEY_ESCAPE);
+    frame_many(?u, ?ks[0], 1, ?choice, ?open);
+    if (open) { ret 4; }
 
     ui.free(?u);
 }

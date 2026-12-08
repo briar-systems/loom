@@ -68,8 +68,8 @@ for (!done) {
 - **Widgets:** labels, hints, status and key-help bars, panels, scrolling rows,
   a tree over the caller's data, a table with a selected row, a text field
   with readline keys and tab completion, a popup picker narrowed by typing, a
-  yes or no dialog, modals, and a scrollable text view with a per-line tint for
-  diffs.
+  checklist that stays open on enter, a yes or no dialog, modals, and a
+  scrollable text view with a per-line tint for diffs.
 
 
 ## Design
