@@ -1,0 +1,94 @@
+# labels: one row of text, quiet hints and full-width bars
+
+use std.types.size.usize;
+use std.types.string.str;
+
+use loom.core.cell;
+use loom.core.geom;
+use loom.core.layout;
+use th: loom.core.theme;
+use loom.core.ui;
+
+# one row of body text as wide as the frame, cut with an ellipsis
+# ---
+# u:   the ui to draw into
+# s:   the text
+# ret: the rect it took
+pub fun label(u: *ui.Ui, s: str) geom.Rect {
+    ret label_styled(u, s, th.text(?u.theme));
+}
+
+# one row of text in a style
+# ---
+# u:   the ui to draw into
+# s:   the text
+# st:  the style
+# ret: the rect it took
+pub fun label_styled(u: *ui.Ui, s: str, st: cell.Style) geom.Rect {
+    val r: geom.Rect = layout.next(u, layout.fill(), layout.cells(1));
+    ui.print_in(u, r, s, st);
+
+    ret r;
+}
+
+# one row of quiet text, as a description or a hint
+# ---
+# u:   the ui to draw into
+# s:   the text
+# ret: the rect it took
+pub fun hint(u: *ui.Ui, s: str) geom.Rect {
+    ret label_styled(u, s, th.muted(?u.theme));
+}
+
+# a full-width bar of one row, as a status line
+# ---
+# u:   the ui to draw into
+# s:   the text, after one cell of margin
+# ret: the rect it took
+pub fun bar(u: *ui.Ui, s: str) geom.Rect {
+    val r:  geom.Rect  = layout.next(u, layout.fill(), layout.cells(1));
+    val st: cell.Style = th.bar(?u.theme);
+    ui.fill(u, r, st);
+    ui.print_in(u, geom.pad(r, geom.Edges{top: 0, right: 1, bottom: 0, left: 1}), s, st);
+
+    ret r;
+}
+
+# one key and what it does, for a key-help bar
+# ---
+# key:   the key's name, as "enter" or "^s"
+# label: what it does
+pub rec Hint {
+    key:   str;
+    label: str;
+}
+
+# a full-width key-help bar: each key's name in the accent, then what it does
+#
+# hints that do not fit are left off the end.
+# ---
+# u:     the ui to draw into
+# hints: the hints
+# n:     how many
+# ret:   the rect it took
+pub fun keys(u: *ui.Ui, hints: *Hint, n: usize) geom.Rect {
+    val r:  geom.Rect  = layout.next(u, layout.fill(), layout.cells(1));
+    val st: cell.Style = th.bar(?u.theme);
+    val ks: cell.Style = th.key(?u.theme);
+    ui.fill(u, r, st);
+
+    val end: i32   = r.x + r.w;
+    var x:   i32   = r.x + 1;
+    var i:   usize = 0;
+    for (i < n) {
+        val need: i32 = ui.text_width(hints[i].key) + ui.text_width(hints[i].label) + 3;
+        if (x + need > end) { brk; }
+        x = ui.print(u, x, r.y, " ", ks);
+        x = ui.print(u, x, r.y, hints[i].key, ks);
+        x = ui.print(u, x, r.y, " ", ks);
+        x = ui.print(u, x + 1, r.y, hints[i].label, st) + 2;
+        i = i + 1;
+    }
+
+    ret r;
+}

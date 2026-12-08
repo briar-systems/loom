@@ -1,0 +1,76 @@
+# a modal: a titled box over everything, holding the keyboard while open
+#
+# a modal opens a layer, so the keys go only to the widgets inside it from
+# the frame after it opens and come back to where they were when it stops
+# being drawn. it is open while the caller draws it: the caller keeps the
+# flag. escape inside it reports dismissed.
+
+use std.types.bool.bool;
+use std.types.bool.true;
+use std.types.string.str;
+
+use loom.core.geom;
+use loom.core.io;
+use loom.core.layout;
+use th: loom.core.theme;
+use loom.core.ui;
+
+# an open modal, handed back to end
+# ---
+# id:    the modal's id, its layer's key
+# rect:  the box
+# inner: the content box inside its lines
+# under: the layer it opened over
+pub rec Modal {
+    id:    u64;
+    rect:  geom.Rect;
+    inner: geom.Rect;
+    under: u64;
+}
+
+# open a modal of a size centered on the terminal, closed with end
+#
+# the size is held inside the terminal, so a small terminal shows a smaller box.
+# ---
+# u:     the ui to draw into
+# key:   the modal's id
+# title: the title in its top edge, or nil
+# w:     columns, the lines counted
+# h:     rows, the lines counted
+# ret:   the open modal, its column of content open
+pub fun begin(u: *ui.Ui, key: str, title: str, w: i32, h: i32) Modal {
+    var m: Modal;
+    m.id    = ui.id(u, key);
+    m.rect  = geom.centered(u.screen, geom.min(w, u.screen.w), geom.min(h, u.screen.h));
+    m.inner = geom.pad(m.rect, geom.Edges{top: 1, right: 2, bottom: 1, left: 2});
+    m.under = ui.begin_layer(u, m.id);
+
+    ui.push_clip(u, u.screen);
+    ui.fill(u, m.rect, th.overlay(?u.theme));
+    ui.box(u, m.rect, title, true);
+    ui.push_clip(u, m.inner);
+    layout.push(u, m.inner, ui.Axis.column{}, 0);
+    ui.push_scope(u, m.id);
+
+    ret m;
+}
+
+# whether escape was pressed inside the modal, taking it
+# ---
+# u:   the ui the modal is in
+# ret: it was pressed
+pub fun dismissed(u: *ui.Ui) bool {
+    ret ui.take(u, io.KEY_ESCAPE);
+}
+
+# close a modal begin opened
+# ---
+# u: the ui the modal is in
+# m: the modal
+pub fun end(u: *ui.Ui, m: Modal) {
+    ui.pop_id(u);
+    layout.pop(u);
+    ui.pop_clip(u);
+    ui.pop_clip(u);
+    ui.end_layer(u, m.under);
+}

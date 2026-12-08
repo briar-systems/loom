@@ -301,10 +301,20 @@ fun held_id(layer: u64) u64 {
     ret bid.of_int(bid.ROOT ^ 0x666f637573, layer);
 }
 
+# take a key in any layer
+fun grab(ui: *Ui, code: u32, mods: u8) bool {
+    val i: usize = scan(ui, code, mods);
+    if (i >= ui.in.nkeys) { ret false; }
+
+    ui.taken.data[i] = true;
+    ret true;
+}
+
 # move the focus with tab and shift-tab through this frame's stops in the top layer
 fun cycle(ui: *Ui) {
-    val ahead: bool = take(ui, io.KEY_TAB);
-    val back:  bool = take_chord(ui, io.KEY_TAB, io.MOD_SHIFT);
+    # end runs outside every layer, so the keys are found in any
+    val ahead: bool = grab(ui, io.KEY_TAB, 0);
+    val back:  bool = grab(ui, io.KEY_TAB, io.MOD_SHIFT);
     if (!ahead && !back) { ret; }
 
     var ring: vec.Vector[u64] = vec.init[u64](ui.a);
@@ -449,6 +459,11 @@ pub fun typing(ui: *Ui) {
 fun find_key(ui: *Ui, code: u32, mods: u8) usize {
     if (!active(ui)) { ret ui.in.nkeys; }
 
+    ret scan(ui, code, mods);
+}
+
+# the index of an untaken key with this code and these mods in any layer, or nkeys
+fun scan(ui: *Ui, code: u32, mods: u8) usize {
     var i: usize = 0;
     for (i < ui.in.nkeys) {
         val k: io.Key = ui.in.keys[i];

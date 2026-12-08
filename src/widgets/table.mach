@@ -1,0 +1,215 @@
+# a table: titled columns over rows, one row selected
+#
+# a table is a rows view under a header row. each column asks for a width as
+# a layout size, cells, a share or fill, resolved against the view's width
+# every frame with one cell between columns. a row's cells are rects the
+# caller draws into, so a cell holds any text or style.
+
+use std.types.bool.bool;
+use std.types.size.usize;
+use std.types.string.str;
+
+use loom.core.cell;
+use loom.core.geom;
+use loom.core.io;
+use loom.core.layout;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.widgets.paint;
+use loom.widgets.rows;
+use allo: std.allocator;
+
+# the most columns a table has
+pub val MAX_COLUMNS: usize = 16;
+
+# one column
+# ---
+# title: its header
+# width: the width it asks for
+pub rec Column {
+    title: str;
+    width: ui.Size;
+}
+
+# an open table
+# ---
+# rows:   the view under the header
+# n:      columns
+# x:      each column's left edge
+# w:      each column's width
+# header: the header row
+pub rec Table {
+    rows:   rows.Rows;
+    n:      usize;
+    x:      [16]i32;
+    w:      [16]i32;
+    header: geom.Rect;
+}
+
+# resolve column widths against the columns a view has
+fun widths(t: *Table, cols: *Column, room: i32) {
+    val gaps:  i32   = geom.max(t.n::i32 - 1, 0);
+    var left:  i32   = geom.max(room - gaps, 0);
+    var fills: i32   = 0;
+    var i:     usize = 0;
+    for (i < t.n) {
+        val s: ui.Size = cols[i].width;
+        t.w[i] = 0;
+        if (sel s.cells) { t.w[i] = s.cells; }
+        or (sel s.frac)  { t.w[i] = (s.frac * (room - gaps)::f32)::i32; }
+        or               { fills = fills + 1; }
+        left = left - t.w[i];
+        i    = i + 1;
+    }
+
+    # fills split what is left, the first taking the remainder
+    var share: i32 = 0;
+    var extra: i32 = 0;
+    if (fills > 0 && left > 0) {
+        share = left / fills;
+        extra = left - share * fills;
+    }
+    i = 0;
+    for (i < t.n) {
+        if (sel cols[i].width.fill) {
+            t.w[i] = share + extra;
+            extra  = 0;
+        }
+        i = i + 1;
+    }
+}
+
+# open a table of count rows under a header, closed with end
+# ---
+# u:     the ui to draw into
+# key:   the table's id
+# cols:  the columns
+# n:     how many, MAX_COLUMNS at most
+# count: rows in all
+# h:     the table's height, the header's row counted
+# ret:   the open table, before its first row
+pub fun begin(u: *ui.Ui, key: str, cols: *Column, n: usize, count: usize, h: ui.Size) Table {
+    var t: Table;
+    t.n = n;
+    if (t.n > MAX_COLUMNS) { t.n = MAX_COLUMNS; }
+
+    var area: geom.Rect = layout.next(u, layout.fill(), h);
+    t.header = geom.cut_top(?area, 1);
+
+    # the scroll bar takes a column when the rows overflow
+    var room: i32 = area.w;
+    if (count > geom.max(area.h, 0)::usize) { room = room - 1; }
+    widths(?t, cols, room - 2);
+    var x:  i32        = area.x + 1;
+    var i:  usize      = 0;
+    val hs: cell.Style = cell.style(u.theme.muted, u.theme.background, cell.BOLD);
+    for (i < t.n) {
+        t.x[i] = x;
+        ui.print_in(u, geom.Rect{x: x, y: t.header.y, w: t.w[i], h: 1}, cols[i].title, hs);
+        x = x + t.w[i] + 1;
+        i = i + 1;
+    }
+
+    layout.put(u, area);
+    t.rows = rows.begin_id(u, ui.id(u, key), count, layout.fill());
+
+    ret t;
+}
+
+# move to the next visible row, false when none remain
+# ---
+# u:   the ui the table is in
+# t:   the table
+# ret: whether there is a row to draw
+pub fun next(u: *ui.Ui, t: *Table) bool {
+    ret rows.next(u, ?t.rows);
+}
+
+# the index of the current row
+# ---
+# t:   the table
+# ret: the row
+pub fun index(t: *Table) usize {
+    ret t.rows.index;
+}
+
+# highlight the current row when it is the selection (see rows.select)
+# ---
+# u:        the ui the table is in
+# t:        the table, on a row
+# selected: the selection, count or more for none
+# ret:      the row's response
+pub fun select(u: *ui.Ui, t: *Table, selected: *usize) ui.Response {
+    ret rows.select(u, ?t.rows, selected);
+}
+
+# the text style of the current row
+# ---
+# u:        the ui the table is in
+# t:        the table, on a row
+# selected: the selection
+# ret:      the style
+pub fun style(u: *ui.Ui, t: *Table, selected: usize) cell.Style {
+    ret rows.style(u, ?t.rows, selected);
+}
+
+# the rect of a column's cell in the current row
+# ---
+# u:   the ui the table is in
+# t:   the table, on a row
+# c:   the column
+# ret: the cell's rect
+pub fun cell_rect(u: *ui.Ui, t: *Table, c: usize) geom.Rect {
+    if (c >= t.n) { ret geom.Rect{}; }
+
+    ret geom.Rect{x: t.x[c], y: t.rows.rect.y, w: t.w[c], h: 1};
+}
+
+# draw text in a column's cell of the current row, cut to fit
+# ---
+# u:  the ui the table is in
+# t:  the table, on a row
+# c:  the column
+# s:  the text
+# st: the style
+pub fun text(u: *ui.Ui, t: *Table, c: usize, s: str, st: cell.Style) {
+    ui.print_in(u, cell_rect(u, t, c), s, st);
+}
+
+# close the table
+# ---
+# u: the ui the table is in
+# t: the table
+pub fun end(u: *ui.Ui, t: *Table) {
+    rows.end(u, ?t.rows);
+}
+
+test table__columns_split_the_width {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var cols: [3]Column;
+    cols[0] = Column{title: "key", width: layout.cells(10)};
+    cols[1] = Column{title: "value", width: layout.fill()};
+    cols[2] = Column{title: "from", width: layout.cells(6)};
+
+    var none: [1]io.Key;
+    var pick: usize = 1;
+    ui.begin(?u, paint.keys(?none[0], 0));
+    var t: Table = begin(?u, "t", ?cols[0], 3, 3, layout.cells(4));
+    for (next(?u, ?t)) {
+        select(?u, ?t, ?pick);
+        text(?u, ?t, 0, "id", style(?u, ?t, pick));
+    }
+    end(?u, ?t);
+    ui.end(?u);
+
+    # 40 columns less a cell each side and two gaps: 10, 20 and 6
+    if (t.w[0] != 10 || t.w[1] != 20 || t.w[2] != 6) { ret 2; }
+    if (t.x[1] != 12 || t.x[2] != 33)                { ret 3; }
+    if (!paint.row_has(?u, 0, "value"))              { ret 4; }
+    if (!paint.row_has(?u, 3, "id"))                 { ret 5; }
+
+    ui.free(?u);
+}

@@ -1,0 +1,59 @@
+# a panel: a titled box holding a column of widgets
+#
+# a panel takes the next rect of the flow, all the room left unless a size
+# override or a pinned rect says otherwise. its box is drawn in the accent
+# while a widget inside it holds the focus.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.size.usize;
+use std.types.string.str;
+
+use loom.core.geom;
+use loom.core.layout;
+use th: loom.core.theme;
+use loom.core.ui;
+
+# an open panel, handed back to end_panel
+# ---
+# rect:  the panel's outer rect
+# title: its title
+# stops: the tab stops made before it opened
+pub rec Panel {
+    rect:  geom.Rect;
+    title: str;
+    stops: usize;
+}
+
+# open a panel with a column inside its box, closed with end_panel
+# ---
+# u:     the ui to draw into
+# title: the title in its top edge, or nil
+# ret:   the open panel
+pub fun begin_panel(u: *ui.Ui, title: str) Panel {
+    val r: geom.Rect = layout.next(u, layout.fill(), layout.fill());
+    ui.fill(u, r, th.text(?u.theme));
+    layout.push(u, geom.inset(r, 1), ui.Axis.column{}, 0);
+    ui.push_clip(u, geom.inset(r, 1));
+
+    ret Panel{rect: r, title: title, stops: u.stops.len};
+}
+
+# close a panel, drawing its box in the accent when a widget inside holds the focus
+# ---
+# u: the ui the panel is in
+# p: the panel begin_panel opened
+pub fun end_panel(u: *ui.Ui, p: Panel) {
+    ui.pop_clip(u);
+    layout.pop(u);
+
+    var focused: bool  = false;
+    var i:       usize = p.stops;
+    for (i < u.stops.len) {
+        if (u.stops.data[i].id == u.focus) { focused = true; }
+        i = i + 1;
+    }
+
+    ui.box(u, p.rect, p.title, focused);
+}

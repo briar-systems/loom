@@ -7,5 +7,6 @@ use std.runtime;
 use std.types.string.str;
 
 fwd loom.core;
+fwd loom.widgets;
 
 pub val VERSION: str = $mach.project.version; # the library version

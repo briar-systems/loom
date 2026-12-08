@@ -1,0 +1,350 @@
+# a tree over a caller's data, read lazily through a source, on rows
+#
+# the tree copies and allocates nothing of the data. each frame it walks the
+# open nodes depth first through the source to count the rows and find the
+# selection, then walks again drawing only the rows inside the viewport. a
+# node is open while the state store holds a pinned entry for it, so a node
+# stays open while an ancestor is collapsed. the cost of a frame is linear in
+# the children of open nodes, never in the whole data.
+#
+# up and down move the selection, right opens a group or steps into it, left
+# closes it or steps out to its parent, and enter opens or closes a group and
+# activates a leaf.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.size.usize;
+use std.types.string.str;
+
+use loom.core.buffer;
+use loom.core.cell;
+use loom.core.geom;
+use bid: loom.core.id;
+use loom.core.io;
+use loom.core.layout;
+use loom.core.state;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.widgets.paint;
+use loom.widgets.rows;
+use allo: std.allocator;
+
+# one node as the source reports it
+# ---
+# key:   the node's key, unique in the tree and never 0, the root's
+# label: the text shown
+# leaf:  it has no children
+pub rec Node {
+    key:   u64;
+    label: str;
+    leaf:  bool;
+}
+
+# the data a tree reads, through two calls on the caller's own value
+# ---
+# self:  the caller's value, handed to both calls
+# count: the number of children of a node, 0 the root
+# child: a node's child at an index
+pub rec Source {
+    self:  ptr;
+    count: fun(ptr, u64) usize;
+    child: fun(ptr, u64, usize) Node;
+}
+
+# what a tree keeps for an open node
+# ---
+# on: the node is open
+rec Open {
+    on: bool;
+}
+
+# the state id of a node's open flag
+fun open_id(tid: u64, key: u64) u64 {
+    ret bid.of_int(tid, key);
+}
+
+# whether a node of a tree is open
+# ---
+# u:   the ui
+# tid: the tree's id, the id of its response
+# key: the node's key
+# ret: it is open
+pub fun is_open(u: *ui.Ui, tid: u64, key: u64) bool {
+    val o: *Open = state.find_of[Open](?u.store, open_id(tid, key));
+
+    ret o != nil && o.on;
+}
+
+# open or close a node of a tree
+# ---
+# u:   the ui
+# tid: the tree's id
+# key: the node's key
+# on:  open or close
+pub fun set_open(u: *ui.Ui, tid: u64, key: u64, on: bool) {
+    if (!on) {
+        state.drop[Open](?u.store, open_id(tid, key));
+        ui.redraw(u);
+        ret;
+    }
+
+    val o: *Open = state.get[Open](?u.store, open_id(tid, key));
+    o.on = true;
+    state.pin[Open](?u.store, open_id(tid, key), true);
+    ui.redraw(u);
+}
+
+# where a row's node sits: no row, while the selection is not among the open nodes
+val NONE: usize = 0 - 1;
+
+# one walk over the open nodes
+# ---
+# u:      the ui
+# src:    the source
+# tid:    the tree's id
+# row:    rows walked so far
+# want:   the selected key
+# at:     the selection's row, NONE when it is not shown
+# node:   the selected node
+# parent: the selected node's parent
+# open:   the selected node is open
+# target: a row whose key to find, NONE for none
+# hit:    the key at target
+# draw:   the view to draw into, nil while counting
+# chosen: the selection's row, for drawing
+# seen:   the selection was drawn and its view holds the focus
+rec Walk {
+    u:      *ui.Ui;
+    src:    *Source;
+    tid:    u64;
+    row:    usize;
+    want:   u64;
+    at:     usize;
+    node:   Node;
+    parent: u64;
+    open:   bool;
+    target: usize;
+    hit:    u64;
+    draw:   *rows.Rows;
+    chosen: *usize;
+    seen:   bool;
+}
+
+# draw one row of the tree: indent, open marker and label
+fun draw_row(w: *Walk, n: Node, depth: i32, open: bool) {
+    val u: *ui.Ui     = w.u;
+    val r: *rows.Rows = w.draw;
+    if (w.row < r.first || w.row >= r.last) { ret; }
+
+    rows.next(u, r);
+    val rs: ui.Response = rows.select(u, r, w.chosen);
+    if (rs.focused) { w.seen = true; }
+
+    val st: cell.Style = rows.style(u, r, @w.chosen);
+    val x:  i32        = r.rect.x + 1 + depth * 2;
+    if (!n.leaf) {
+        var mark: u32 = u.theme.lines.closed;
+        if (open) { mark = u.theme.lines.open; }
+        buffer.put(?u.buf, x, r.rect.y, mark, st);
+    }
+    ui.print_in(u, geom.Rect{x: x + 2, y: r.rect.y, w: r.rect.x + r.rect.w - x - 2, h: 1}, n.label, st);
+}
+
+# walk the open children of parent depth first
+fun walk(w: *Walk, parent: u64, depth: i32) {
+    val n: usize = w.src.count(w.src.self, parent);
+    var i: usize = 0;
+    for (i < n) {
+        val node: Node = w.src.child(w.src.self, parent, i);
+        val open: bool = !node.leaf && is_open(w.u, w.tid, node.key);
+        if (node.key == w.want && w.want != 0) {
+            w.at     = w.row;
+            w.node   = node;
+            w.parent = parent;
+            w.open   = open;
+        }
+        if (w.row == w.target) { w.hit = node.key; }
+        if (w.draw != nil)     { draw_row(w, node, depth, open); }
+
+        w.row = w.row + 1;
+        if (open) { walk(w, node.key, depth + 1); }
+        i = i + 1;
+    }
+}
+
+# walk the whole tree, finding the selection and the key at a row
+fun run(u: *ui.Ui, src: *Source, tid: u64, want: u64, target: usize) Walk {
+    var w: Walk;
+    w.u      = u;
+    w.src    = src;
+    w.tid    = tid;
+    w.want   = want;
+    w.at     = NONE;
+    w.target = target;
+    walk(?w, 0, 0);
+
+    ret w;
+}
+
+# act on the keys a tree takes itself: right, left and enter
+# ---
+# u:        the ui
+# src:      the source
+# tid:      the tree's id
+# selected: the selected key
+# out:      the response, changed or activated set here
+# ret:      whether the selection moved, so it is revealed
+fun act(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response) bool {
+    val w: Walk = run(u, src, tid, @selected, NONE);
+    if (w.at == NONE) { ret false; }
+
+    if (ui.take(u, io.KEY_RIGHT)) {
+        if (w.node.leaf) { ret false; }
+        if (!w.open) {
+            set_open(u, tid, w.node.key, true);
+            ret false;
+        }
+
+        # step into the first child
+        val c: Walk = run(u, src, tid, 0, w.at + 1);
+        @selected   = c.hit;
+        out.changed = true;
+        ret true;
+    }
+
+    if (ui.take(u, io.KEY_LEFT)) {
+        if (w.open) {
+            set_open(u, tid, w.node.key, false);
+            ret false;
+        }
+        if (w.parent == 0) { ret false; }
+
+        @selected   = w.parent;
+        out.changed = true;
+        ret true;
+    }
+
+    if (ui.take(u, io.KEY_ENTER)) {
+        if (w.node.leaf) {
+            out.activated = true;
+            ret false;
+        }
+        set_open(u, tid, w.node.key, !w.open);
+    }
+
+    ret false;
+}
+
+# a tree view of a source's nodes, with one selected
+# ---
+# u:        the ui to draw into
+# key:      the tree's id
+# src:      the data
+# selected: the selected node's key, 0 for none
+# h:        the viewport's height
+# ret:      the response: changed when the selection moved, activated on enter over a leaf
+pub fun view(u: *ui.Ui, key: str, src: *Source, selected: *u64, h: ui.Size) ui.Response {
+    val tid: u64 = ui.id(u, key);
+
+    var out: ui.Response;
+    out.id = tid;
+
+    var shown: bool = false;
+    if (ui.focused(u, tid)) { shown = act(u, src, tid, selected, ?out); }
+
+    val w:  Walk      = run(u, src, tid, @selected, NONE);
+    var r:  rows.Rows = rows.begin_id(u, tid, w.row, h);
+    var at: usize     = w.at;
+    if (at == NONE)          { at = w.row; }
+    if (shown && at < w.row) { rows.reveal(u, ?r, at); }
+
+    # the arrows move by rows: find the key the selection lands on
+    if (rows.apply(u, ?r, ?at)) {
+        @selected   = run(u, src, tid, 0, at).hit;
+        out.changed = true;
+    }
+
+    var d: Walk;
+    d.u      = u;
+    d.src    = src;
+    d.tid    = tid;
+    d.at     = NONE;
+    d.target = NONE;
+    d.draw   = ?r;
+    d.chosen = ?at;
+    walk(?d, 0, 0);
+    rows.end(u, ?r);
+
+    out.rect    = r.area;
+    out.focused = r.focused;
+
+    ret out;
+}
+
+# the test source's child count: two under the root, three under the group
+#[testing]
+fun kids(self: ptr, parent: u64) usize {
+    if (parent == 0) { ret 2; }
+    if (parent == 1) { ret 3; }
+
+    ret 0;
+}
+
+# the test source's children: a group and a leaf under the root, leaves under the group
+#[testing]
+fun kid(self: ptr, parent: u64, i: usize) Node {
+    if (parent == 0) {
+        if (i == 0) { ret Node{key: 1, label: "build", leaf: false}; }
+        ret Node{key: 2, label: "version", leaf: true};
+    }
+
+    ret Node{key: 10 + i::u64, label: "target", leaf: true};
+}
+
+# one frame of the test tree pressing one key, 0 for none
+#[testing]
+fun frame(u: *ui.Ui, code: u32, chosen: *u64) ui.Response {
+    var src: Source = Source{self: nil, count: kids, child: kid};
+    var ks:  [1]io.Key;
+    ks[0] = paint.press(code);
+    var n: usize = 1;
+    if (code == 0) { n = 0; }
+
+    ui.begin(u, paint.keys(?ks[0], n));
+    val rs: ui.Response = view(u, "t", ?src, chosen, layout.cells(6));
+    ui.end(u);
+
+    ret rs;
+}
+
+test tree__keys_open_close_and_move {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var chosen: u64 = 0;
+    frame(?u, 0, ?chosen);
+    frame(?u, io.KEY_DOWN, ?chosen);
+    if (chosen != 1) { ret 2; }
+
+    val opened: ui.Response = frame(?u, io.KEY_RIGHT, ?chosen);
+    if (!is_open(?u, opened.id, 1)) { ret 3; }
+    frame(?u, 0, ?chosen);
+    if (!paint.screen_has(?u, "target")) { ret 4; }
+
+    frame(?u, io.KEY_RIGHT, ?chosen);
+    if (chosen != 10) { ret 5; }
+    frame(?u, io.KEY_END, ?chosen);
+    if (chosen != 2) { ret 6; }
+    val leaf: ui.Response = frame(?u, io.KEY_ENTER, ?chosen);
+    if (!leaf.activated) { ret 7; }
+
+    frame(?u, io.KEY_UP, ?chosen);
+    frame(?u, io.KEY_LEFT, ?chosen);
+    if (chosen != 1) { ret 8; }
+    frame(?u, io.KEY_LEFT, ?chosen);
+    if (is_open(?u, opened.id, 1)) { ret 9; }
+
+    ui.free(?u);
+}

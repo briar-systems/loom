@@ -1,0 +1,10 @@
+# the widgets, each a function of the ui, drawn into its cells
+
+fwd loom.widgets.paint;
+fwd loom.widgets.label;
+fwd loom.widgets.panel;
+fwd loom.widgets.rows;
+fwd loom.widgets.tree;
+fwd loom.widgets.table;
+fwd loom.widgets.modal;
+fwd loom.widgets.confirm;

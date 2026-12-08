@@ -1,0 +1,136 @@
+# a yes or no question in a modal
+#
+# the caller draws the dialog while its flag is set. y or n answer at once,
+# the arrows and tab move between the two buttons, enter answers with the one
+# lit, and escape answers no. no is lit when the dialog opens, so a stray
+# enter never confirms.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.size.usize;
+use std.types.string.str;
+
+use loom.core.cell;
+use loom.core.geom;
+use loom.core.io;
+use loom.core.layout;
+use loom.core.state;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.widgets.modal;
+use loom.widgets.paint;
+use allo: std.allocator;
+
+# what the dialog got this frame
+# ---
+# undecided: no answer yet
+# yes:       confirmed
+# no:        declined or dismissed
+pub tag Answer: u8 {
+    undecided;
+    yes;
+    no;
+}
+
+# what the dialog keeps while open
+# ---
+# yes: the yes button is lit
+rec Kept {
+    yes: bool;
+}
+
+# draw one button, lit or not, returning the column after it
+fun button(u: *ui.Ui, x: i32, y: i32, s: str, lit: bool, focused: bool) i32 {
+    var st: cell.Style = th.overlay(?u.theme);
+    if (lit) { st = th.selected(?u.theme, focused); }
+
+    var e: i32 = ui.print(u, x, y, "[ ", st);
+    e = ui.print(u, e, y, s, st);
+
+    ret ui.print(u, e, y, " ]", st);
+}
+
+# a yes or no question while open is set, clearing open on an answer
+# ---
+# u:       the ui to draw into
+# key:     the dialog's id
+# title:   its title
+# message: the question
+# open:    whether it is open, cleared when it answers
+# ret:     the answer this frame
+pub fun confirm(u: *ui.Ui, key: str, title: str, message: str, open: *bool) Answer {
+    if (!@open) { ret Answer.undecided{}; }
+
+    val w: i32         = geom.max(ui.text_width(message), ui.text_width(title) + 4) + 6;
+    val m: modal.Modal = modal.begin(u, key, title, geom.max(w, 24), 6);
+    val k: *Kept       = ui.get[Kept](u, m.id);
+
+    val area: geom.Rect   = layout.next(u, layout.fill(), layout.fill());
+    val rs:   ui.Response = ui.interact(u, m.id, area);
+    var got:  Answer      = Answer.undecided{};
+    if (rs.focused) {
+        if (ui.take(u, io.KEY_LEFT) || ui.take(u, io.KEY_RIGHT) || ui.take(u, io.KEY_TAB)) {
+            k.yes = !k.yes;
+        }
+        if (ui.take(u, 'y') || ui.take(u, 'Y'))                       { got = Answer.yes{}; }
+        or (ui.take(u, 'n') || ui.take(u, 'N') || modal.dismissed(u)) { got = Answer.no{}; }
+        or (ui.take(u, io.KEY_ENTER)) {
+            got = Answer.no{};
+            if (k.yes) { got = Answer.yes{}; }
+        }
+    }
+
+    ui.print_in(u, geom.Rect{x: area.x, y: area.y + 1, w: area.w, h: 1}, message, th.overlay(?u.theme));
+    val bw: i32 = 15;
+    val bx: i32 = area.x + (area.w - bw) / 2;
+    val by: i32 = area.y + 3;
+    val e:  i32 = button(u, bx, by, "Yes", k.yes, rs.focused);
+    button(u, e + 2, by, "No", !k.yes, rs.focused);
+
+    modal.end(u, m);
+    if (!sel got.undecided) {
+        @open = false;
+        state.drop[Kept](?u.store, m.id);
+        ui.redraw(u);
+    }
+
+    ret got;
+}
+
+# one frame of an open dialog pressing one key, 0 for none
+#[testing]
+fun frame(u: *ui.Ui, code: u32, open: *bool) Answer {
+    var ks: [1]io.Key;
+    ks[0] = paint.press(code);
+    var n: usize = 1;
+    if (code == 0) { n = 0; }
+
+    ui.begin(u, paint.keys(?ks[0], n));
+    val got: Answer = confirm(u, "c", "Remove", "remove the target?", open);
+    ui.end(u);
+
+    ret got;
+}
+
+test confirm__enter_declines_until_yes_is_lit {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var open: bool = true;
+    frame(?u, 0, ?open);
+    if (!paint.screen_has(?u, "remove the target?")) { ret 2; }
+    frame(?u, 0, ?open);
+    val first: Answer = frame(?u, io.KEY_ENTER, ?open);
+    if (!sel first.no || open) { ret 3; }
+
+    open = true;
+    frame(?u, 0, ?open);
+    frame(?u, 0, ?open);
+    frame(?u, io.KEY_LEFT, ?open);
+    val got: Answer = frame(?u, io.KEY_ENTER, ?open);
+    if (!sel got.yes || open) { ret 4; }
+
+    ui.free(?u);
+}
