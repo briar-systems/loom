@@ -1,0 +1,5 @@
+# the core: geometry, color, width, cells, rendering, input, the session and the ui
+
+fwd loom.core.geom;
+fwd loom.core.color;
+fwd loom.core.width;

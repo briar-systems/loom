@@ -1,0 +1,256 @@
+# colors: the terminal's default, its 16 named colors, the 256-color palette
+# and 24-bit rgb, and how each degrades to what a terminal can show
+#
+# a zeroed Color is the terminal's own default, so a theme that sets nothing
+# draws in the user's colors. the 16 named colors follow the user's palette
+# too, where index and rgb colors are exact. a renderer degrades every color
+# to its Depth before writing it.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.size.usize;
+
+# a 24-bit color
+# ---
+# r: red
+# g: green
+# b: blue
+pub rec Rgb {
+    r: u8;
+    g: u8;
+    b: u8;
+}
+
+# a cell's foreground or background
+# ---
+# none:  the terminal's default
+# ansi:  one of the 16 named colors, 0 to 15, the bright ones from 8
+# index: one of the 256 palette colors
+# rgb:   a 24-bit color
+pub tag Color: u8 {
+    none;
+    ansi:  u8;
+    index: u8;
+    rgb:   Rgb;
+}
+
+# the colors a terminal can show
+# ---
+# mono:      none, so only attributes tell cells apart
+# ansi:      the 16 named colors
+# index:     the 256-color palette
+# truecolor: 24-bit rgb
+pub tag Depth: u8 {
+    mono;
+    ansi;
+    index;
+    truecolor;
+}
+
+pub val DEFAULT:        Color = Color.none{};
+pub val BLACK:          Color = Color.ansi{0};
+pub val RED:            Color = Color.ansi{1};
+pub val GREEN:          Color = Color.ansi{2};
+pub val YELLOW:         Color = Color.ansi{3};
+pub val BLUE:           Color = Color.ansi{4};
+pub val MAGENTA:        Color = Color.ansi{5};
+pub val CYAN:           Color = Color.ansi{6};
+pub val WHITE:          Color = Color.ansi{7};
+pub val BRIGHT_BLACK:   Color = Color.ansi{8};
+pub val BRIGHT_RED:     Color = Color.ansi{9};
+pub val BRIGHT_GREEN:   Color = Color.ansi{10};
+pub val BRIGHT_YELLOW:  Color = Color.ansi{11};
+pub val BRIGHT_BLUE:    Color = Color.ansi{12};
+pub val BRIGHT_MAGENTA: Color = Color.ansi{13};
+pub val BRIGHT_CYAN:    Color = Color.ansi{14};
+pub val BRIGHT_WHITE:   Color = Color.ansi{15};
+
+# the 16 named colors as xterm draws them by default, which degrading measures against
+val PALETTE: [48]u8 = [48]u8{
+    0, 0, 0,
+    205, 0, 0,
+    0, 205, 0,
+    205, 205, 0,
+    0, 0, 238,
+    205, 0, 205,
+    0, 205, 205,
+    229, 229, 229,
+    127, 127, 127,
+    255, 0, 0,
+    0, 255, 0,
+    255, 255, 0,
+    92, 92, 255,
+    255, 0, 255,
+    0, 255, 255,
+    255, 255, 255
+};
+
+# the channel levels of the palette's 6x6x6 color cube
+val LEVELS: [6]u8 = [6]u8{0, 95, 135, 175, 215, 255};
+
+# a 24-bit color
+# ---
+# r:   red
+# g:   green
+# b:   blue
+# ret: the color
+pub fun rgb(r: u8, g: u8, b: u8) Color {
+    ret Color.rgb{Rgb{r: r, g: g, b: b}};
+}
+
+# a 24-bit color from 0xRRGGBB
+# ---
+# v:   the color
+# ret: the color
+pub fun hex(v: u32) Color {
+    ret rgb(((v >> 16) & 0xFF)::u8, ((v >> 8) & 0xFF)::u8, (v & 0xFF)::u8);
+}
+
+# one of the 16 named colors
+# ---
+# n:   0 to 15, held to 15
+# ret: the color
+pub fun ansi(n: u8) Color {
+    if (n > 15) { ret Color.ansi{15}; }
+    ret Color.ansi{n};
+}
+
+# one of the 256 palette colors
+# ---
+# n:   the palette index
+# ret: the color
+pub fun index(n: u8) Color {
+    ret Color.index{n};
+}
+
+# whether two colors are the same
+# ---
+# a:   one color
+# b:   the other
+# ret: they name the same color the same way
+pub fun same(a: Color, b: Color) bool {
+    if (sel a.none)  { ret sel b.none; }
+    or (sel a.ansi)  { ret sel b.ansi && a.ansi == b.ansi; }
+    or (sel a.index) { ret sel b.index && a.index == b.index; }
+    if (!sel b.rgb)  { ret false; }
+
+    ret a.rgb.r == b.rgb.r && a.rgb.g == b.rgb.g && a.rgb.b == b.rgb.b;
+}
+
+# the rgb a palette index stands for
+# ---
+# n:   the palette index
+# ret: its color as xterm draws it
+pub fun palette_rgb(n: u8) Rgb {
+    if (n < 16) {
+        val k: usize = n::usize * 3;
+        ret Rgb{r: PALETTE[k], g: PALETTE[k + 1], b: PALETTE[k + 2]};
+    }
+    if (n >= 232) {
+        val v: u8 = 8 + (n - 232) * 10;
+        ret Rgb{r: v, g: v, b: v};
+    }
+
+    val c: u8 = n - 16;
+    ret Rgb{r: LEVELS[(c / 36)::usize], g: LEVELS[((c / 6) % 6)::usize], b: LEVELS[(c % 6)::usize]};
+}
+
+# the squared distance between two colors
+fun distance(a: Rgb, b: Rgb) i32 {
+    val dr: i32 = a.r::i32 - b.r::i32;
+    val dg: i32 = a.g::i32 - b.g::i32;
+    val db: i32 = a.b::i32 - b.b::i32;
+
+    ret dr * dr + dg * dg + db * db;
+}
+
+# the cube level nearest a channel
+fun level(v: u8) u8 {
+    if (v < 48)  { ret 0; }
+    if (v < 115) { ret 1; }
+
+    ret (v - 35) / 40;
+}
+
+# the palette index nearest a color, from the cube and the gray ramp
+# ---
+# c:   the color
+# ret: the index
+pub fun nearest_index(c: Rgb) u8 {
+    val cube: u8 = 16 + level(c.r) * 36 + level(c.g) * 6 + level(c.b);
+
+    # the gray ramp runs 8 to 238 in steps of 10
+    val avg:  i32 = (c.r::i32 + c.g::i32 + c.b::i32) / 3;
+    var step: i32 = (avg - 3) / 10;
+    if (step < 0)  { step = 0; }
+    if (step > 23) { step = 23; }
+    val gray: u8 = 232 + step::u8;
+
+    if (distance(c, palette_rgb(gray)) < distance(c, palette_rgb(cube))) { ret gray; }
+    ret cube;
+}
+
+# the named color nearest a color
+# ---
+# c:   the color
+# ret: 0 to 15
+pub fun nearest_ansi(c: Rgb) u8 {
+    var best: u8  = 0;
+    var dist: i32 = distance(c, palette_rgb(0));
+    var n:    u8  = 1;
+    for (n < 16) {
+        val d: i32 = distance(c, palette_rgb(n));
+        if (d < dist) {
+            best = n;
+            dist = d;
+        }
+        n = n + 1;
+    }
+
+    ret best;
+}
+
+# a color as a terminal of a depth can show it
+# ---
+# c:   the color
+# d:   the terminal's depth
+# ret: c, or the nearest color it can show, or the default on a mono terminal
+pub fun degrade(c: Color, d: Depth) Color {
+    if (sel d.mono) { ret Color.none{}; }
+    if (sel c.none) { ret c; }
+    or (sel c.ansi) { ret c; }
+    or (sel c.index) {
+        if (!sel d.ansi)  { ret c; }
+        if (c.index < 16) { ret Color.ansi{c.index}; }
+        ret Color.ansi{nearest_ansi(palette_rgb(c.index))};
+    }
+
+    if (sel d.truecolor) { ret c; }
+    if (sel d.index)     { ret Color.index{nearest_index(c.rgb)}; }
+
+    ret Color.ansi{nearest_ansi(c.rgb)};
+}
+
+test degrade__steps_down_each_depth {
+    val orange: Color = hex(0xFF8700);
+    val i:      Color = degrade(orange, Depth.index{});
+    if (!sel i.index)   { ret 1; }
+    if (i.index != 208) { ret 1; }
+
+    val a: Color = degrade(orange, Depth.ansi{});
+    if (!sel a.ansi) { ret 2; }
+
+    val m: Color = degrade(orange, Depth.mono{});
+    if (!sel m.none) { ret 3; }
+
+    val t: Color = degrade(orange, Depth.truecolor{});
+    if (!same(t, orange)) { ret 4; }
+
+    # a gray goes to the ramp, a palette index under 16 to its named color
+    val g: Color = degrade(rgb(128, 128, 128), Depth.index{});
+    if (!sel g.index)   { ret 5; }
+    if (g.index != 244) { ret 5; }
+    val n: Color = degrade(index(9), Depth.ansi{});
+    if (!sel n.ansi) { ret 6; }
+    if (n.ansi != 9) { ret 6; }
+}

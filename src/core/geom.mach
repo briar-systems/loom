@@ -1,0 +1,212 @@
+# geometry in cells: rects on the terminal grid and the arithmetic layout needs
+#
+# x grows right and y grows down from the top-left cell at 0, 0. a rect with no
+# width or height is empty and holds no cell.
+
+use std.types.bool.bool;
+
+# a rect of cells
+# ---
+# x: the left column
+# y: the top row
+# w: columns across
+# h: rows down
+pub rec Rect {
+    x: i32;
+    y: i32;
+    w: i32;
+    h: i32;
+}
+
+# space inside a rect's edges
+# ---
+# top:    rows off the top
+# right:  columns off the right
+# bottom: rows off the bottom
+# left:   columns off the left
+pub rec Edges {
+    top:    i32;
+    right:  i32;
+    bottom: i32;
+    left:   i32;
+}
+
+# a rect from its corner and size
+# ---
+# x:   the left column
+# y:   the top row
+# w:   columns across
+# h:   rows down
+# ret: the rect
+pub fun rect(x: i32, y: i32, w: i32, h: i32) Rect {
+    ret Rect{x: x, y: y, w: w, h: h};
+}
+
+# the same space on every edge
+# ---
+# n:   cells off each edge
+# ret: the edges
+pub fun edges(n: i32) Edges {
+    ret Edges{top: n, right: n, bottom: n, left: n};
+}
+
+# the smaller of two integers
+pub fun min(a: i32, b: i32) i32 {
+    if (a < b) { ret a; }
+    ret b;
+}
+
+# the larger of two integers
+pub fun max(a: i32, b: i32) i32 {
+    if (a > b) { ret a; }
+    ret b;
+}
+
+# v held between lo and hi, lo winning when they cross
+# ---
+# v:   the value
+# lo:  the floor
+# hi:  the ceiling
+# ret: v clamped
+pub fun clamp(v: i32, lo: i32, hi: i32) i32 {
+    ret max(lo, min(v, hi));
+}
+
+# whether a rect holds no cell
+# ---
+# r:   the rect
+# ret: its width or height is not positive
+pub fun empty(r: Rect) bool {
+    ret r.w <= 0 || r.h <= 0;
+}
+
+# whether a cell lies in a rect
+# ---
+# r:   the rect
+# x:   the cell's column
+# y:   the cell's row
+# ret: it lies inside
+pub fun contains(r: Rect, x: i32, y: i32) bool {
+    ret x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+# the cells two rects share
+# ---
+# a:   one rect
+# b:   the other
+# ret: their overlap, empty at a's corner when they do not meet
+pub fun intersect(a: Rect, b: Rect) Rect {
+    val x0: i32 = max(a.x, b.x);
+    val y0: i32 = max(a.y, b.y);
+    val x1: i32 = min(a.x + a.w, b.x + b.w);
+    val y1: i32 = min(a.y + a.h, b.y + b.h);
+    if (x1 <= x0 || y1 <= y0) { ret Rect{x: a.x, y: a.y, w: 0, h: 0}; }
+
+    ret Rect{x: x0, y: y0, w: x1 - x0, h: y1 - y0};
+}
+
+# a rect shrunk by edges, never below empty
+# ---
+# r:   the rect
+# e:   the space to take off each edge
+# ret: what is left inside
+pub fun pad(r: Rect, e: Edges) Rect {
+    val w: i32 = max(r.w - e.left - e.right, 0);
+    val h: i32 = max(r.h - e.top - e.bottom, 0);
+
+    ret Rect{x: r.x + e.left, y: r.y + e.top, w: w, h: h};
+}
+
+# a rect shrunk by n cells on every edge
+# ---
+# r:   the rect
+# n:   cells off each edge
+# ret: what is left inside
+pub fun inset(r: Rect, n: i32) Rect {
+    ret pad(r, edges(n));
+}
+
+# a w by h rect centred in another, cut to fit it
+# ---
+# outer: the rect to centre in
+# w:     columns across
+# h:     rows down
+# ret:   the centred rect
+pub fun centered(outer: Rect, w: i32, h: i32) Rect {
+    val cw: i32 = min(w, outer.w);
+    val ch: i32 = min(h, outer.h);
+
+    ret Rect{x: outer.x + (outer.w - cw) / 2, y: outer.y + (outer.h - ch) / 2, w: cw, h: ch};
+}
+
+# cut n columns off the left of a rect
+# ---
+# r:   the rect, left with what remains
+# n:   columns to cut, held to its width
+# ret: the columns cut
+pub fun cut_left(r: *Rect, n: i32) Rect {
+    val k:   i32  = clamp(n, 0, r.w);
+    val cut: Rect = Rect{x: r.x, y: r.y, w: k, h: r.h};
+    r.x = r.x + k;
+    r.w = r.w - k;
+
+    ret cut;
+}
+
+# cut n columns off the right of a rect
+# ---
+# r:   the rect, left with what remains
+# n:   columns to cut, held to its width
+# ret: the columns cut
+pub fun cut_right(r: *Rect, n: i32) Rect {
+    val k: i32 = clamp(n, 0, r.w);
+    r.w = r.w - k;
+
+    ret Rect{x: r.x + r.w, y: r.y, w: k, h: r.h};
+}
+
+# cut n rows off the top of a rect
+# ---
+# r:   the rect, left with what remains
+# n:   rows to cut, held to its height
+# ret: the rows cut
+pub fun cut_top(r: *Rect, n: i32) Rect {
+    val k:   i32  = clamp(n, 0, r.h);
+    val cut: Rect = Rect{x: r.x, y: r.y, w: r.w, h: k};
+    r.y = r.y + k;
+    r.h = r.h - k;
+
+    ret cut;
+}
+
+# cut n rows off the bottom of a rect
+# ---
+# r:   the rect, left with what remains
+# n:   rows to cut, held to its height
+# ret: the rows cut
+pub fun cut_bottom(r: *Rect, n: i32) Rect {
+    val k: i32 = clamp(n, 0, r.h);
+    r.h = r.h - k;
+
+    ret Rect{x: r.x, y: r.y + r.h, w: r.w, h: k};
+}
+
+test intersect__overlaps_and_misses {
+    val a: Rect = rect(0, 0, 10, 5);
+    val b: Rect = rect(5, 2, 10, 10);
+    val c: Rect = intersect(a, b);
+    if (c.x != 5 || c.y != 2 || c.w != 5 || c.h != 3) { ret 1; }
+    if (!empty(intersect(a, rect(20, 20, 2, 2))))     { ret 2; }
+}
+
+test cut__takes_from_each_edge {
+    var r: Rect = rect(0, 0, 20, 10);
+    val l: Rect = cut_left(?r, 5);
+    val t: Rect = cut_top(?r, 2);
+    val b: Rect = cut_bottom(?r, 3);
+    val g: Rect = cut_right(?r, 40);
+    if (l.w != 5 || r.x != 5)                          { ret 1; }
+    if (t.h != 2 || t.x != 5 || t.w != 15)             { ret 2; }
+    if (b.y != 7 || b.h != 3)                          { ret 3; }
+    if (g.w != 15 || g.x != 5 || r.w != 0 || r.h != 5) { ret 4; }
+}

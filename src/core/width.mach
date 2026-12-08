@@ -1,0 +1,98 @@
+# display width: how many terminal cells a code point or a run of utf-8 takes
+#
+# east asian wide and fullwidth characters take two cells, combining marks,
+# format characters and joining jamo take none, and the rest take one, by the
+# tables in loom.core.width.table that tools/width.py generates from the
+# unicode character database. controls take none here: a cell never holds one.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.size.usize;
+
+use loom.core.width.table;
+use std.text.utf8;
+
+fwd table.UNICODE;
+
+# whether a code point falls in a table of sorted inclusive pairs
+# ---
+# t:   the pairs
+# n:   how many u32s the table holds, twice its pairs
+# cp:  the code point
+# ret: some pair holds it
+fun within(t: *u32, n: usize, cp: u32) bool {
+    if (n == 0 || cp < t[0] || cp > t[n - 1]) { ret false; }
+
+    var lo: usize = 0;
+    var hi: usize = n / 2;
+    for (lo < hi) {
+        val mid: usize = lo + (hi - lo) / 2;
+        if (cp < t[mid * 2])     { hi = mid; }
+        or (cp > t[mid * 2 + 1]) { lo = mid + 1; }
+        or                       { ret true; }
+    }
+
+    ret false;
+}
+
+# whether a code point is a control, C0, DEL or C1
+# ---
+# cp:  the code point
+# ret: it is a control
+pub fun is_control(cp: u32) bool {
+    ret cp < 0x20 || (cp >= 0x7F && cp < 0xA0);
+}
+
+# the cells a code point takes
+# ---
+# cp:  the code point
+# ret: 0, 1 or 2
+pub fun of(cp: u32) u8 {
+    if (cp >= 0x20 && cp < 0x7F)                            { ret 1; }
+    if (is_control(cp))                                     { ret 0; }
+    if (within(?table.ZERO[0], $length_of(table.ZERO), cp)) { ret 0; }
+    if (within(?table.WIDE[0], $length_of(table.WIDE), cp)) { ret 2; }
+
+    ret 1;
+}
+
+# the cells n bytes of utf-8 take, a malformed byte counting one as the
+# replacement character it is drawn as
+# ---
+# s:   the text
+# n:   how many bytes
+# ret: the cells
+pub fun text(s: *u8, n: usize) i32 {
+    var w: i32   = 0;
+    var i: usize = 0;
+    for (i < n) {
+        var cp:   utf8.Codepoint = 0;
+        var took: usize          = utf8.decode(?s[i], n - i, ?cp);
+        if (took == 0) { took = 1; }
+        w = w + of(cp)::i32;
+        i = i + took;
+    }
+
+    ret w;
+}
+
+test of__ascii_wide_and_zero {
+    if (of('a') != 1)     { ret 1; }
+    if (of(0x4E2D) != 2)  { ret 2; } # 中
+    if (of(0xFF21) != 2)  { ret 3; } # fullwidth A
+    if (of(0x1F600) != 2) { ret 4; } # emoji
+    if (of(0x0301) != 0)  { ret 5; } # combining acute
+    if (of(0x200D) != 0)  { ret 6; } # zero width joiner
+    if (of(0x1160) != 0)  { ret 7; } # hangul medial
+    if (of(0xAC00) != 2)  { ret 8; } # hangul syllable
+    if (of(0x00E9) != 1)  { ret 9; } # é
+    if (of(0x07) != 0)    { ret 10; }
+    if (of(0x00AD) != 1)  { ret 11; } # soft hyphen
+}
+
+test text__sums_the_cells {
+    # "a中é" then e and a combining acute
+    val s: [9]u8 = "a\xE4\xB8\xAD\xC3\xA9e\xCC\x81";
+    if (text(?s[0], 9) != 5) { ret 1; }
+}
