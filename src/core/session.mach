@@ -33,6 +33,7 @@ use loom.core.render;
 use allo: std.allocator;
 use vec:  std.collections.vector;
 use std.system.capability;
+use std.system.os;
 use terr: std.terminal.error;
 
 $if (capability.HAS_TERMINAL) {
@@ -91,23 +92,38 @@ val ON_PASTE:  u8 = 8;
 
 # a terminal taken over by enter
 # ---
-# a:    the allocator
-# dec:  the input decoder
-# keys: this poll's keys
-# ren:  the renderer, holding what the screen shows
-# caps: what the terminal shows
-# cols: the terminal's columns at the last poll
-# rows: the terminal's rows at the last poll
-# on:   what enter turned on, ON_ bits
+# a:     the allocator
+# dec:   the input decoder
+# keys:  this poll's keys
+# ren:   the renderer, holding what the screen shows
+# caps:  what the terminal shows
+# cols:  the terminal's columns at the last poll
+# rows:  the terminal's rows at the last poll
+# on:    what enter turned on, ON_ bits
+# wake:  what else ends a poll's wait, while woken is set
+# woken: a poll waits on wake beside the terminal
 pub rec Session {
-    a:    *allo.Allocator;
-    dec:  decode.Decoder;
-    keys: vec.Vector[io.Key];
-    ren:  render.Renderer;
-    caps: Caps;
-    cols: i32;
-    rows: i32;
-    on:   u8;
+    a:     *allo.Allocator;
+    dec:   decode.Decoder;
+    keys:  vec.Vector[io.Key];
+    ren:   render.Renderer;
+    caps:  Caps;
+    cols:  i32;
+    rows:  i32;
+    on:    u8;
+    wake:  os.Waitable;
+    woken: bool;
+}
+
+# end every poll's wait as well when `w` is ready, such as the waitable of the process's
+# events: a host that watches more than the terminal then polls with no timeout, and a poll
+# that `w` ended returns no keys, the size read again
+# ---
+# s: the session
+# w: what else ends the wait, borrowed while the session polls
+pub fun watch(s: *Session, w: os.Waitable) {
+    s.wake  = w;
+    s.woken = true;
 }
 
 $if (capability.HAS_TERMINAL) {
@@ -277,11 +293,12 @@ fun say(s: *Session, t: str) err[Error] {
 # opts: what to turn on
 # ret:  ok, or why not: the terminal cannot host a session, or a terminal call failed
 pub fun enter(s: *Session, a: *allo.Allocator, opts: Options) err[Error] {
-    s.a    = a;
-    s.on   = 0;
-    s.cols = 0;
-    s.rows = 0;
-    s.caps = capabilities();
+    s.a     = a;
+    s.on    = 0;
+    s.woken = false;
+    s.cols  = 0;
+    s.rows  = 0;
+    s.caps  = capabilities();
     decode.init(?s.dec, a);
     s.keys = vec.init[io.Key](a);
     render.init(?s.ren, a, s.caps.depth);
@@ -411,7 +428,9 @@ pub fun poll(s: *Session, timeout_ms: i64) res[io.Input, Error] {
     decode.take_paste(?s.dec);
 
     $if (capability.HAS_TERMINAL) {
-        val ready: terr.Ready = terminal.wait_input(timeout_ms);
+        var ready: terr.Ready = terr.Ready.ok{false};
+        if (s.woken)       { ready = terminal.wait_input_with(s.wake, timeout_ms); }
+        or                 { ready = terminal.wait_input(timeout_ms); }
         if (sel ready.err) { ret res[io.Input, Error].err{Error.native{ready.err}}; }
         if (ready.ok) {
             val g: err[Error] = gather(s);
