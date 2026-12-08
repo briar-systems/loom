@@ -1,8 +1,67 @@
+use allo: std.allocator;
+use std.allocator.page;
 use std.print;
 use std.runtime;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+
+use loom.core.buffer;
+use loom.core.cell;
+use loom.core.color;
+use loom.core.io;
+use loom.core.lines;
+use loom.core.render;
+use loom.core.session;
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    print.println("hi");
+    var a:  allo.Allocator;
+    val pe: err[allo.Error] = page.make(?a);
+    if (sel pe.err) { ret 1; }
+
+    var s: session.Session;
+    val e: err[session.Error] = session.enter(?s, ?a, session.Options{paste: true});
+    if (sel e.err) {
+        val why: session.Error = e.err;
+        if (sel why.unsupported) { print.eprintlnf("loom: {}", session.reason(why.unsupported)); }
+        ret 2;
+    }
+    fin { session.leave(?s); }
+
+    var b: buffer.Buffer;
+    buffer.init(?b, ?a);
+    var last: u32   = 0;
+    var n:    usize = 0;
+    for {
+        val p: res[io.Input, session.Error] = session.poll(?s, 200);
+        if (sel p.err) { ret 3; }
+        val in:   io.Input = p.ok;
+        var i:    usize    = 0;
+        var quit: u1       = 0;
+        for (i < in.nkeys) {
+            last = in.keys[i].code;
+            n    = n + 1;
+            if (last == 'q') { quit = 1; }
+            i = i + 1;
+        }
+        if (quit) { brk; }
+        buffer.reset(?b, in.cols, in.rows, cell.Style{});
+        val t: [5]u8 = "hello";
+        buffer.text(?b, 2, 1, ?t[0], 5, cell.ink(color.GREEN));
+        buffer.frame(?b, buffer.bounds(?b), ?lines.LIGHT, cell.Style{});
+        var num: [32]u8;
+        var k:   usize = 0;
+        var v:   u32   = last;
+        for (k < 8) {
+            val d: u32 = (v >> ((7 - k::u32) * 4)) & 15;
+            if (d < 10) { num[k] = '0' + d::u8; }
+            or          { num[k] = 'a' + (d - 10)::u8; }
+            k = k + 1;
+        }
+        buffer.text(?b, 2, 2, ?num[0], 8, cell.Style{});
+        session.draw(?s, ?b, render.Cursor{});
+    }
     ret 0;
 }

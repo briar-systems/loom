@@ -9,3 +9,4 @@ fwd loom.core.buffer;
 fwd loom.core.render;
 fwd loom.core.io;
 fwd loom.core.decode;
+fwd loom.core.session;
