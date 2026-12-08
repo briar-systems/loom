@@ -1,0 +1,11 @@
+# loom: an immediate-mode terminal ui toolkit
+#
+# loom.core holds the base definitions every widget is built from, and
+# loom.widgets the widgets, one module each.
+
+use std.runtime;
+use std.types.string.str;
+
+fwd loom.core;
+
+pub val VERSION: str = $mach.project.version; # the library version

@@ -1,0 +1,72 @@
+[project]
+id      = "loom"
+version = "0.1.0"
+mach    = "^7.12"
+src     = "src"
+work    = "out/{target.name}/{profile.name}"
+
+[target.linux-x86_64]
+arch = "x86_64"
+sys  = "linux"
+abi  = "sysv64"
+
+[target.windows-x86_64]
+arch = "x86_64"
+sys  = "windows"
+abi  = "win64"
+
+[target.darwin-x86_64]
+arch = "x86_64"
+sys  = "darwin"
+abi  = "sysv64"
+
+[target.linux-arm64]
+arch = "aarch64"
+sys  = "linux"
+abi  = "aapcs64"
+
+[target.darwin-aarch64]
+arch = "aarch64"
+sys  = "darwin"
+abi  = "darwinpcs"
+
+# no terminal: the library builds to its stub arm, and nothing runs
+[target.wasi-wasm32]
+arch = "wasm32"
+sys  = "wasi"
+env  = "preview1"
+abi  = "basic"
+ext  = ["nontrapping-fptoint"]
+
+[profile.debug]
+optimize = false
+debug    = true
+simd     = "scalarize"
+default  = true
+
+[profile.release]
+optimize = true
+debug    = false
+simd     = "scalarize"
+
+[artifact.loom]
+kind    = "static"
+default = true
+export  = true
+entry   = "lib/loom.mach"
+out     = "{project.work}/lib/libloom{artifact.suffix}"
+targets = ["*"]
+link    = []
+need    = []
+
+# a program exercising every widget, run in a terminal
+[artifact.demo]
+kind    = "bin"
+entry   = "bin/demo.mach"
+out     = "{project.work}/bin/demo{artifact.suffix}"
+targets = ["linux-x86_64", "windows-x86_64", "darwin-x86_64", "linux-arm64", "darwin-aarch64"]
+link    = []
+need    = []
+
+[dep.std]
+path = "../mach-std"
