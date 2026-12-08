@@ -1,0 +1,536 @@
+# the input decoder: terminal bytes in, key presses and pastes out
+#
+# a terminal sends a key as utf-8, a control byte, or an escape sequence: CSI
+# (ESC [) and SS3 (ESC O) for the arrows, home and end, page up and down,
+# insert and delete and the function keys, with xterm's modifier parameter,
+# the linux console's ESC [ [ A for F1, and CSI u for keys a terminal reports
+# that way. ESC before a key is alt held with it. a bracketed paste arrives
+# between CSI 200 ~ and CSI 201 ~ and is collected whole, never read as keys.
+#
+# bytes are fed as they are read and events taken one at a time. a read can
+# end inside a sequence or a character, so next waits for the rest. an ESC on
+# its own is either the escape key or the start of a sequence whose next bytes
+# are on the way, which only time tells apart: a caller that has waited a
+# short while with no more input calls next with idle set, and whatever is
+# pending is then taken as it stands, a lone ESC as the escape key.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+
+use loom.core.io;
+use allo: std.allocator;
+use std.allocator.page;
+use vec: std.collections.vector;
+use std.text.utf8;
+
+pub val CAP: usize = 4096; # bytes of undecoded input held
+
+val SEQ_MAX:   usize = 64; # bytes a sequence may run before it is dropped as garbage
+val PASTE_END: usize = 6; # the bytes of ESC [ 2 0 1 ~
+
+# one decoded event
+# ---
+# key:   a key press
+# paste: a bracketed paste ended, its text appended to the decoder's paste
+pub tag Event: u8 {
+    key: io.Key;
+    paste;
+}
+
+# what one look at the pending bytes found
+# ---
+# wait:  the bytes start a sequence or character still arriving
+# skip:  the bytes were consumed and gave nothing, as a sequence loom drops
+# event: the bytes made an event
+pub tag Step: u8 {
+    wait;
+    skip;
+    event: Event;
+}
+
+# the decoder: bytes not yet decoded, and pasted text
+# ---
+# buf:     undecoded bytes, len of them
+# len:     how many
+# pasting: inside a bracketed paste
+# paste:   text of the pastes ended since take_paste cleared it
+# oom:     pasted text was lost to a refused allocation
+pub rec Decoder {
+    buf:     [CAP]u8;
+    len:     usize;
+    pasting: bool;
+    paste:   vec.Vector[u8];
+    oom:     bool;
+}
+
+# set up an empty decoder
+# ---
+# d: the decoder
+# a: the allocator pasted text is kept with
+pub fun init(d: *Decoder, a: *allo.Allocator) {
+    d.len     = 0;
+    d.pasting = false;
+    d.paste   = vec.init[u8](a);
+    d.oom     = false;
+}
+
+# release the pasted text
+# ---
+# d:   the decoder
+# ret: the allocator's error, if any
+pub fun free(d: *Decoder) err[allo.Error] {
+    ret vec.dnit[u8](?d.paste);
+}
+
+# room for more bytes
+# ---
+# d:   the decoder
+# ret: how many bytes feed would take now
+pub fun room(d: *Decoder) usize {
+    ret CAP - d.len;
+}
+
+# add read bytes after those pending
+# ---
+# d:   the decoder
+# s:   the bytes
+# n:   how many
+# ret: how many it took, at most room
+pub fun feed(d: *Decoder, s: *u8, n: usize) usize {
+    var i: usize = 0;
+    for (i < n && d.len < CAP) {
+        d.buf[d.len] = s[i];
+        d.len        = d.len + 1;
+        i            = i + 1;
+    }
+
+    ret i;
+}
+
+# whether bytes are pending, so a caller should wait briefly and then go idle
+# ---
+# d:   the decoder
+# ret: bytes wait to be decoded
+pub fun pending(d: *Decoder) bool {
+    ret d.len > 0;
+}
+
+# empty the pasted text, as a frame does once it has handed it out
+# ---
+# d: the decoder
+pub fun take_paste(d: *Decoder) {
+    vec.clear[u8](?d.paste);
+}
+
+# drop n bytes off the front
+fun consume(d: *Decoder, n: usize) {
+    var i: usize = n;
+    for (i < d.len) {
+        d.buf[i - n] = d.buf[i];
+        i            = i + 1;
+    }
+    d.len = d.len - n;
+}
+
+# a key event
+fun key(code: u32, mods: u8) Step {
+    ret Step.event{Event.key{io.Key{code: code, mods: mods}}};
+}
+
+# the modifier bits xterm's modifier parameter encodes, 1 for none
+fun mods_of(p: u32) u8 {
+    if (p < 2) { ret 0; }
+    val m: u32 = p - 1;
+    var r: u8  = 0;
+    if ((m & 1) != 0) { r = r | io.MOD_SHIFT; }
+    if ((m & 2) != 0) { r = r | io.MOD_ALT; }
+    if ((m & 4) != 0) { r = r | io.MOD_CTRL; }
+    if ((m & 8) != 0) { r = r | io.MOD_ALT; } # meta, which a terminal sends for alt too
+
+    ret r;
+}
+
+# the key a plain byte or character at the front stands for, alt held or not
+# ---
+# d:    the decoder
+# at:   where the byte starts
+# mods: modifiers already known, MOD_ALT after an ESC
+# idle: no more input is coming soon
+# ret:  the step, consuming through the character
+fun plain(d: *Decoder, at: usize, mods: u8, idle: bool) Step {
+    val b: u8 = d.buf[at];
+    if (b < 0x80) {
+        consume(d, at + 1);
+        if (b == 0x0D || b == 0x0A) { ret key(io.KEY_ENTER, mods); }
+        if (b == 0x09)              { ret key(io.KEY_TAB, mods); }
+        if (b == 0x7F || b == 0x08) { ret key(io.KEY_BACKSPACE, mods); }
+        if (b == 0x1B)              { ret key(io.KEY_ESCAPE, mods); }
+        if (b == 0x00)              { ret key(' ', mods | io.MOD_CTRL); }
+        if (b < 0x1B)               { ret key(('a' + b - 1)::u32, mods | io.MOD_CTRL); }
+        if (b < 0x20)               { ret key(('\\' + b - 0x1C)::u32, mods | io.MOD_CTRL); }
+        ret key(b::u32, mods);
+    }
+
+    # a character still arriving waits, unless no more is coming
+    val need: usize = utf8.byte_len(b);
+    if (need > 1 && at + need > d.len && !idle) {
+        var k:  usize = at + 1;
+        var ok: bool  = true;
+        for (k < d.len) {
+            if (!utf8.is_continuation(d.buf[k])) { ok = false; }
+            k = k + 1;
+        }
+        if (ok) { ret Step.wait{}; }
+    }
+
+    var cp:   utf8.Codepoint = 0;
+    var took: usize          = utf8.decode(?d.buf[at], d.len - at, ?cp);
+    if (took == 0) {
+        took = 1;
+        cp   = utf8.REPLACEMENT;
+    }
+    consume(d, at + took);
+
+    ret key(cp, mods);
+}
+
+# the key of a CSI sequence's final byte and parameters
+# ---
+# final: the final byte
+# p:     the parameters, n of them
+# n:     how many
+# ret:   the step, skip for a sequence loom does not read
+fun csi_key(final: u8, p: *u32, n: usize) Step {
+    var mods: u8 = 0;
+    if (n >= 2) { mods = mods_of(p[1]); }
+
+    if (final == 'A')                 { ret key(io.KEY_UP, mods); }
+    if (final == 'B')                 { ret key(io.KEY_DOWN, mods); }
+    if (final == 'C')                 { ret key(io.KEY_RIGHT, mods); }
+    if (final == 'D')                 { ret key(io.KEY_LEFT, mods); }
+    if (final == 'H')                 { ret key(io.KEY_HOME, mods); }
+    if (final == 'F')                 { ret key(io.KEY_END, mods); }
+    if (final == 'Z')                 { ret key(io.KEY_TAB, mods | io.MOD_SHIFT); }
+    if (final >= 'P' && final <= 'S') { ret key(io.f((final - 'P' + 1)::u32), mods); }
+
+    if (final == 'u' && n >= 1) {
+        val c: u32 = p[0];
+        if (c == 13)                   { ret key(io.KEY_ENTER, mods); }
+        if (c == 9)                    { ret key(io.KEY_TAB, mods); }
+        if (c == 27)                   { ret key(io.KEY_ESCAPE, mods); }
+        if (c == 127)                  { ret key(io.KEY_BACKSPACE, mods); }
+        if (c >= 0x20 && c < 0x110000) { ret key(c, mods); }
+        ret Step.skip{};
+    }
+
+    if (final != '~' || n == 0) { ret Step.skip{}; }
+
+    val k: u32 = p[0];
+    if (k == 1 || k == 7)   { ret key(io.KEY_HOME, mods); }
+    if (k == 2)             { ret key(io.KEY_INSERT, mods); }
+    if (k == 3)             { ret key(io.KEY_DELETE, mods); }
+    if (k == 4 || k == 8)   { ret key(io.KEY_END, mods); }
+    if (k == 5)             { ret key(io.KEY_PAGE_UP, mods); }
+    if (k == 6)             { ret key(io.KEY_PAGE_DOWN, mods); }
+    if (k >= 11 && k <= 15) { ret key(io.f(k - 10), mods); }
+    if (k >= 17 && k <= 21) { ret key(io.f(k - 11), mods); }
+    if (k == 23 || k == 24) { ret key(io.f(k - 12), mods); }
+
+    # xterm's modifyOtherKeys: 27 ; mods ; code ~
+    if (k == 27 && n >= 3 && p[2] >= 0x20 && p[2] < 0x110000) { ret key(p[2], mods); }
+
+    ret Step.skip{};
+}
+
+# decode the CSI sequence after ESC [
+# ---
+# d:    the decoder
+# idle: no more input is coming soon
+# ret:  the step
+fun csi(d: *Decoder, idle: bool) Step {
+    # the linux console's F1 to F5: ESC [ [ A to E
+    if (d.len >= 3 && d.buf[2] == '[') {
+        if (d.len < 4) {
+            if (!idle) { ret Step.wait{}; }
+            consume(d, 3);
+            ret Step.skip{};
+        }
+        val c: u8 = d.buf[3];
+        consume(d, 4);
+        if (c >= 'A' && c <= 'E') { ret key(io.f((c - 'A' + 1)::u32), 0); }
+        ret Step.skip{};
+    }
+
+    var p:       [4]u32;
+    var n:       usize = 0;
+    var private: bool  = false;
+    var i:       usize = 2;
+    for (i < d.len) {
+        val b: u8 = d.buf[i];
+        if (b >= 0x40 && b <= 0x7E) {
+            consume(d, i + 1);
+            if (private) { ret Step.skip{}; }
+            ret csi_key(b, ?p[0], n);
+        }
+
+        # parameters: digits, ; between them, : sub-parameters and private markers
+        if (b >= '0' && b <= '9') {
+            if (n == 0)                      { n = 1; }
+            if (n <= 4 && p[n - 1] < 100000) { p[n - 1] = p[n - 1] * 10 + (b - '0')::u32; }
+        }
+        or (b == ';') {
+            if (n == 0) { n = 1; }
+            if (n < 4) {
+                p[n] = 0;
+                n    = n + 1;
+            }
+            or { n = 5; }
+        }
+        or (b >= 0x3C && b <= 0x3F) { private = true; }
+        or (b < 0x20 || b > 0x3F) {
+            # not a sequence: drop what was read of it
+            consume(d, i);
+            ret Step.skip{};
+        }
+
+        i = i + 1;
+        if (i > SEQ_MAX) {
+            consume(d, i);
+            ret Step.skip{};
+        }
+    }
+
+    if (!idle) { ret Step.wait{}; }
+
+    # cut short: the escape key, the rest read as it comes
+    consume(d, 1);
+    ret key(io.KEY_ESCAPE, 0);
+}
+
+# whether the bytes from at match the end of a paste, as far as they go
+fun paste_end_at(d: *Decoder, at: usize) usize {
+    val end: [PASTE_END]u8 = "\x1b[201~";
+    var k:   usize         = 0;
+    for (k < PASTE_END && at + k < d.len) {
+        if (d.buf[at + k] != end[k]) { ret 0; }
+        k = k + 1;
+    }
+
+    ret k;
+}
+
+# move pasted bytes to the paste, up to its end marker
+# ---
+# d:   the decoder
+# ret: the paste event at its end, else wait
+fun pasted(d: *Decoder) Step {
+    var i: usize = 0;
+    for (i < d.len) {
+        val m: usize = paste_end_at(d, i);
+        if (m == PASTE_END) {
+            keep(d, i);
+            consume(d, i + PASTE_END);
+            d.pasting = false;
+            ret Step.event{Event.paste{}};
+        }
+        # a marker the read cut short is kept for the next feed
+        if (m > 0 && i + m == d.len) {
+            keep(d, i);
+            consume(d, i);
+            ret Step.wait{};
+        }
+        i = i + 1;
+    }
+
+    keep(d, d.len);
+    consume(d, d.len);
+    ret Step.wait{};
+}
+
+# append the first n pending bytes to the paste, a carriage return as a newline
+fun keep(d: *Decoder, n: usize) {
+    var i: usize = 0;
+    for (i < n) {
+        var b: u8 = d.buf[i];
+        if (b == '\r') {
+            b = '\n';
+            # a crlf pair is one newline
+            if (i + 1 < n && d.buf[i + 1] == '\n') { i = i + 1; }
+        }
+        val e: res[usize, allo.Error] = vec.push[u8](?d.paste, b);
+        if (sel e.err) { d.oom = true; }
+        i = i + 1;
+    }
+}
+
+# take the next event from the pending bytes
+# ---
+# d:    the decoder
+# idle: no more input is coming soon, so a sequence cut short is taken as it stands
+# ret:  the event, skip when bytes were dropped, or wait when nothing is ready
+pub fun next(d: *Decoder, idle: bool) Step {
+    if (d.pasting)        { ret pasted(d); }
+    if (d.len == 0)       { ret Step.wait{}; }
+    if (d.buf[0] != 0x1B) { ret plain(d, 0, 0, idle); }
+
+    if (d.len == 1) {
+        if (!idle) { ret Step.wait{}; }
+        consume(d, 1);
+        ret key(io.KEY_ESCAPE, 0);
+    }
+
+    val b1: u8 = d.buf[1];
+    if (b1 == '[') {
+        # the start of a bracketed paste
+        if (d.len >= 6 && d.buf[2] == '2' && d.buf[3] == '0' && d.buf[4] == '0' && d.buf[5] == '~') {
+            consume(d, 6);
+            d.pasting = true;
+            ret pasted(d);
+        }
+        ret csi(d, idle);
+    }
+
+    if (b1 == 'O') {
+        if (d.len < 3) {
+            if (!idle) { ret Step.wait{}; }
+            ret plain(d, 1, io.MOD_ALT, idle);
+        }
+        val c: u8 = d.buf[2];
+        consume(d, 3);
+        if (c == 'A')             { ret key(io.KEY_UP, 0); }
+        if (c == 'B')             { ret key(io.KEY_DOWN, 0); }
+        if (c == 'C')             { ret key(io.KEY_RIGHT, 0); }
+        if (c == 'D')             { ret key(io.KEY_LEFT, 0); }
+        if (c == 'H')             { ret key(io.KEY_HOME, 0); }
+        if (c == 'F')             { ret key(io.KEY_END, 0); }
+        if (c == 'M')             { ret key(io.KEY_ENTER, 0); }
+        if (c >= 'P' && c <= 'S') { ret key(io.f((c - 'P' + 1)::u32), 0); }
+        ret Step.skip{};
+    }
+
+    # ESC ESC: the first is the escape key
+    if (b1 == 0x1B) {
+        consume(d, 1);
+        ret key(io.KEY_ESCAPE, 0);
+    }
+
+    ret plain(d, 1, io.MOD_ALT, idle);
+}
+
+# a decoder on a page allocator fed a string
+#[testing]
+fun fed(d: *Decoder, a: *allo.Allocator, s: *u8, n: usize) bool {
+    val pe: err[allo.Error] = page.make(a);
+    if (sel pe.err) { ret false; }
+    init(d, a);
+    feed(d, s, n);
+
+    ret true;
+}
+
+# whether the next event is a key with this code and these mods
+#[testing]
+fun is_key(d: *Decoder, idle: bool, code: u32, mods: u8) bool {
+    val s: Step = next(d, idle);
+    if (!sel s.event) { ret false; }
+    val e: Event = s.event;
+    if (!sel e.key) { ret false; }
+
+    ret e.key.code == code && e.key.mods == mods;
+}
+
+test next__arrows_function_keys_and_modifiers {
+    var a: allo.Allocator;
+    var d: Decoder;
+    val s: [_]u8 = "\x1b[A\x1bOB\x1b[1;5C\x1b[3~\x1b[5;2~\x1bOP\x1b[15~\x1b[24;3~\x1b[[A\x1b[Z\x1b[H\x1b[4~";
+    if (!fed(?d, ?a, ?s[0], $length_of(s))) { ret 1; }
+
+    if (!is_key(?d, false, io.KEY_UP, 0))                 { ret 2; }
+    if (!is_key(?d, false, io.KEY_DOWN, 0))               { ret 3; }
+    if (!is_key(?d, false, io.KEY_RIGHT, io.MOD_CTRL))    { ret 4; }
+    if (!is_key(?d, false, io.KEY_DELETE, 0))             { ret 5; }
+    if (!is_key(?d, false, io.KEY_PAGE_UP, io.MOD_SHIFT)) { ret 6; }
+    if (!is_key(?d, false, io.f(1), 0))                   { ret 7; }
+    if (!is_key(?d, false, io.f(5), 0))                   { ret 8; }
+    if (!is_key(?d, false, io.f(12), io.MOD_ALT))         { ret 9; }
+    if (!is_key(?d, false, io.f(1), 0))                   { ret 10; }
+    if (!is_key(?d, false, io.KEY_TAB, io.MOD_SHIFT))     { ret 11; }
+    if (!is_key(?d, false, io.KEY_HOME, 0))               { ret 12; }
+    if (!is_key(?d, false, io.KEY_END, 0))                { ret 13; }
+    if (pending(?d))                                      { ret 14; }
+
+    free(?d);
+}
+
+test next__controls_alt_and_utf8 {
+    var a: allo.Allocator;
+    var d: Decoder;
+    val s: [_]u8 = "\x01\r\x7f\tq\x1bx\xc3\xa9\x1b\x03";
+    if (!fed(?d, ?a, ?s[0], $length_of(s))) { ret 1; }
+
+    if (!is_key(?d, false, 'a', io.MOD_CTRL))              { ret 2; }
+    if (!is_key(?d, false, io.KEY_ENTER, 0))               { ret 3; }
+    if (!is_key(?d, false, io.KEY_BACKSPACE, 0))           { ret 4; }
+    if (!is_key(?d, false, io.KEY_TAB, 0))                 { ret 5; }
+    if (!is_key(?d, false, 'q', 0))                        { ret 6; }
+    if (!is_key(?d, false, 'x', io.MOD_ALT))               { ret 7; }
+    if (!is_key(?d, false, 0xE9, 0))                       { ret 8; }
+    if (!is_key(?d, false, 'c', io.MOD_ALT | io.MOD_CTRL)) { ret 9; }
+
+    free(?d);
+}
+
+test next__esc_waits_until_idle_and_splits_resume {
+    var a:   allo.Allocator;
+    var d:   Decoder;
+    val esc: [1]u8 = "\x1b";
+    if (!fed(?d, ?a, ?esc[0], 1)) { ret 1; }
+
+    # a lone ESC waits for more, and is the escape key once idle
+    val w: Step = next(?d, false);
+    if (!sel w.wait)                         { ret 2; }
+    if (!is_key(?d, true, io.KEY_ESCAPE, 0)) { ret 3; }
+
+    # a sequence split across reads resumes
+    val front: [4]u8 = "\x1b[1;";
+    val back:  [2]u8 = "2A";
+    feed(?d, ?front[0], 4);
+    val w2: Step = next(?d, false);
+    if (!sel w2.wait) { ret 4; }
+    feed(?d, ?back[0], 2);
+    if (!is_key(?d, false, io.KEY_UP, io.MOD_SHIFT)) { ret 5; }
+
+    # and so does a character
+    val c1: [2]u8 = "\xe4\xb8";
+    val c2: [1]u8 = "\xad";
+    feed(?d, ?c1[0], 2);
+    val w3: Step = next(?d, false);
+    if (!sel w3.wait) { ret 6; }
+    feed(?d, ?c2[0], 1);
+    if (!is_key(?d, false, 0x4E2D, 0)) { ret 7; }
+
+    free(?d);
+}
+
+test next__bracketed_paste_across_reads {
+    var a:   allo.Allocator;
+    var d:   Decoder;
+    val one: [_]u8 = "\x1b[200~ab\r\nc\x1b[2";
+    val two: [_]u8 = "01~z";
+    if (!fed(?d, ?a, ?one[0], $length_of(one))) { ret 1; }
+
+    val w: Step = next(?d, false);
+    if (!sel w.wait || !d.pasting) { ret 2; }
+
+    feed(?d, ?two[0], $length_of(two));
+    val p: Step = next(?d, false);
+    if (!sel p.event)                                                          { ret 3; }
+    if (d.paste.len != 4 || d.paste.data[2] != '\n' || d.paste.data[3] != 'c') { ret 4; }
+    if (!is_key(?d, false, 'z', 0))                                            { ret 5; }
+
+    free(?d);
+}

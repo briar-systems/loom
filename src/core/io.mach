@@ -1,0 +1,103 @@
+# the host contract: what a frame reads in and what it hands back
+#
+# a session (loom.core.session) fills an Input from the terminal before each
+# frame, and any other host may fill one itself: from a test, a recording or a
+# terminal of its own. keys are decoded presses, a character as its code point
+# and every other key as a KEY_ code above the last code point, so the two
+# never collide. the Output says where the cursor belongs and whether another
+# frame is wanted at once.
+
+use std.types.bool.bool;
+use std.types.size.usize;
+
+use loom.core.render;
+
+# modifier bits, for Key.mods, as xterm numbers them
+pub val MOD_SHIFT: u8 = 1;
+pub val MOD_ALT:   u8 = 2;
+pub val MOD_CTRL:  u8 = 4;
+
+# key codes past the last code point. a character, space included, is its own code point
+pub val KEY_ENTER:     u32 = 0x110001;
+pub val KEY_TAB:       u32 = 0x110002;
+pub val KEY_BACKSPACE: u32 = 0x110003;
+pub val KEY_ESCAPE:    u32 = 0x110004;
+pub val KEY_UP:        u32 = 0x110005;
+pub val KEY_DOWN:      u32 = 0x110006;
+pub val KEY_LEFT:      u32 = 0x110007;
+pub val KEY_RIGHT:     u32 = 0x110008;
+pub val KEY_HOME:      u32 = 0x110009;
+pub val KEY_END:       u32 = 0x11000A;
+pub val KEY_PAGE_UP:   u32 = 0x11000B;
+pub val KEY_PAGE_DOWN: u32 = 0x11000C;
+pub val KEY_INSERT:    u32 = 0x11000D;
+pub val KEY_DELETE:    u32 = 0x11000E;
+pub val KEY_F1:        u32 = 0x110011; # F2 to F12 follow it in order
+
+# one key press
+# ---
+# code: a code point, or a KEY_ code
+# mods: modifiers held, MOD_ bits. a ctrl-letter is the lowercase letter with MOD_CTRL
+pub rec Key {
+    code: u32;
+    mods: u8;
+}
+
+# what the host gathered since the last frame
+# ---
+# keys:   key presses in order, nkeys of them
+# nkeys:  how many keys
+# paste:  text pasted since the last frame, npaste bytes of utf-8, or nil
+# npaste: how many bytes of paste
+# cols:   the terminal's columns now
+# rows:   the terminal's rows now
+pub rec Input {
+    keys:   *Key;
+    nkeys:  usize;
+    paste:  *u8;
+    npaste: usize;
+    cols:   i32;
+    rows:   i32;
+}
+
+# what the frame asks of the host
+# ---
+# cursor: where the terminal's cursor should show, as a text field asks
+# redraw: something changed that the next frame shows, so run it without waiting
+# open:   stacks the frame left open, OPEN_ bits, 0 when every begin met its end
+pub rec Output {
+    cursor: render.Cursor;
+    redraw: bool;
+    open:   u8;
+}
+
+# Output.open bits, one per stack a frame can leave unbalanced: a layout
+# frame, an id scope, a layer or a clip
+pub val OPEN_FRAME: u8 = 1;
+pub val OPEN_ID:    u8 = 2;
+pub val OPEN_LAYER: u8 = 4;
+pub val OPEN_CLIP:  u8 = 8;
+
+# the code of function key n
+# ---
+# n:   1 to 12
+# ret: the key code
+pub fun f(n: u32) u32 {
+    ret KEY_F1 + n - 1;
+}
+
+# whether a key is a character rather than a KEY_ code
+# ---
+# k:   the key
+# ret: its code is a code point
+pub fun is_char(k: Key) bool {
+    ret k.code < 0x110000;
+}
+
+# whether a key types its character: a character with no ctrl or alt held
+# ---
+# k:   the key
+# ret: it is text
+pub fun is_text(k: Key) bool {
+    ret is_char(k) && (k.mods & (MOD_CTRL | MOD_ALT)) == 0;
+}
