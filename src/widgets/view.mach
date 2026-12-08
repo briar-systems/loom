@@ -1,0 +1,202 @@
+# a scrollable view of text, as a diff or a log, each line tinted by the caller
+#
+# the view reads the caller's bytes in place, splitting lines at each line
+# feed every frame, so its cost is linear in the text. while it holds the
+# focus the arrows, page keys, home and end scroll it, and left and right
+# scroll it sideways for lines wider than the view. a tab advances to the
+# next multiple of four columns and other control bytes show as nothing.
+
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
+
+use loom.core.buffer;
+use loom.core.cell;
+use loom.core.geom;
+use loom.core.io;
+use loom.core.layout;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.core.width;
+use loom.widgets.paint;
+use allo: std.allocator;
+use std.text.utf8;
+
+# columns a tab advances to a multiple of
+val TAB: i32 = 4;
+
+# columns left and right scroll by
+val SIDE: i32 = 8;
+
+# how the caller styles each line
+# ---
+# self:  the caller's value
+# style: the style of a line, from the theme and its bytes
+pub rec Tint {
+    self:  ptr;
+    style: fun(ptr, *th.Theme, *u8, usize) cell.Style;
+}
+
+# what a view keeps between frames
+# ---
+# top:  the first line shown
+# left: the first column shown
+rec Kept {
+    top:  usize;
+    left: i32;
+}
+
+# the lines in n bytes, a final line without a line feed counted
+# ---
+# s:   the text
+# n:   its length
+# ret: the line count
+pub fun lines(s: *u8, n: usize) usize {
+    if (n == 0) { ret 0; }
+
+    var c: usize = 0;
+    var i: usize = 0;
+    for (i < n) {
+        if (s[i] == '\n') { c = c + 1; }
+        i = i + 1;
+    }
+    if (s[n - 1] != '\n') { c = c + 1; }
+
+    ret c;
+}
+
+# draw one line from a column offset, returning the columns it takes in all
+fun draw_line(u: *ui.Ui, r: geom.Rect, s: *u8, n: usize, left: i32, st: cell.Style) i32 {
+    var col: i32   = 0;
+    var i:   usize = 0;
+    for (i < n) {
+        var cp:  u32   = 0;
+        var len: usize = utf8.decode(?s[i], n - i, ?cp);
+        if (len == 0) {
+            cp  = 0xFFFD;
+            len = 1;
+        }
+        i = i + len;
+
+        if (cp == '\t') {
+            col = (col / TAB + 1) * TAB;
+            cnt;
+        }
+        if (width.is_control(cp)) { cnt; }
+
+        val w: i32 = width.of(cp)::i32;
+        if (col >= left && col - left + w <= r.w) { buffer.put(?u.buf, r.x + col - left, r.y, cp, st); }
+        col = col + w;
+    }
+
+    ret col;
+}
+
+# a scrollable view of text
+# ---
+# u:    the ui to draw into
+# key:  the view's id
+# s:    the text
+# n:    its length in bytes
+# tint: the line styles, or nil for body text
+# h:    the view's height
+# ret:  the response
+pub fun view(u: *ui.Ui, key: str, s: *u8, n: usize, tint: *Tint, h: ui.Size) ui.Response {
+    val id:   u64         = ui.id(u, key);
+    val area: geom.Rect   = layout.next(u, layout.fill(), h);
+    val rs:   ui.Response = ui.interact(u, id, area);
+    val k:    *Kept       = ui.get[Kept](u, id);
+    val all:  usize       = lines(s, n);
+    val tall: usize       = geom.max(area.h, 0)::usize;
+    var most: usize       = 0;
+    if (all > tall) { most = all - tall; }
+
+    if (rs.focused) {
+        var page: usize = 1;
+        if (tall > 1)                           { page = tall - 1; }
+        if (ui.take(u, io.KEY_UP) && k.top > 0) { k.top = k.top - 1; }
+        if (ui.take(u, io.KEY_DOWN))            { k.top = k.top + 1; }
+        if (ui.take(u, io.KEY_PAGE_UP)) {
+            if (k.top > page) { k.top = k.top - page; }
+            or                { k.top = 0; }
+        }
+        if (ui.take(u, io.KEY_PAGE_DOWN)) { k.top = k.top + page; }
+        if (ui.take(u, io.KEY_HOME))      { k.top = 0; }
+        if (ui.take(u, io.KEY_END))       { k.top = most; }
+        if (ui.take(u, io.KEY_LEFT))      { k.left = geom.max(k.left - SIDE, 0); }
+        if (ui.take(u, io.KEY_RIGHT))     { k.left = k.left + SIDE; }
+    }
+    if (k.top > most) { k.top = most; }
+
+    var inner: geom.Rect = area;
+    if (most > 0) { inner.w = geom.max(area.w - 1, 0); }
+    ui.push_clip(u, inner);
+
+    # skip to the first line shown, then draw the lines that fit
+    var at:   usize = 0;
+    var line: usize = 0;
+    for (line < k.top && at < n) {
+        if (s[at] == '\n') { line = line + 1; }
+        at = at + 1;
+    }
+
+    var widest: i32 = 0;
+    var y:      i32 = 0;
+    for (y < area.h && at < n) {
+        var e: usize = at;
+        for (e < n && s[e] != '\n') { e = e + 1; }
+
+        var st: cell.Style = th.text(?u.theme);
+        if (tint != nil) { st = tint.style(tint.self, ?u.theme, ?s[at], e - at); }
+        val row: geom.Rect = geom.Rect{x: inner.x, y: inner.y + y, w: inner.w, h: 1};
+        ui.fill(u, row, st);
+        widest = geom.max(widest, draw_line(u, row, ?s[at], e - at, k.left, st));
+
+        at = e + 1;
+        y  = y + 1;
+    }
+    if (k.left > 0 && k.left >= widest) { k.left = geom.max(widest - SIDE, 0); }
+
+    ui.pop_clip(u);
+    paint.scrollbar(u, geom.Rect{x: area.x + area.w - 1, y: area.y, w: 1, h: area.h}, all, k.top, tall);
+
+    ret rs;
+}
+
+# the test tint: added lines green and removed lines red
+#[testing]
+fun diff(self: ptr, t: *th.Theme, s: *u8, n: usize) cell.Style {
+    if (n > 0 && s[0] == '+') { ret th.tint(t, t.success); }
+    if (n > 0 && s[0] == '-') { ret th.tint(t, t.danger); }
+
+    ret th.text(t);
+}
+
+test view__scrolls_and_tints {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    val text: str   = "one\n+two\n-three\nfour\nfive\tsix\n";
+    val n:    usize = str_len(text);
+    if (lines(text, n) != 5) { ret 2; }
+
+    var tint: Tint = Tint{self: nil, style: diff};
+    var ks:   [1]io.Key;
+    ks[0] = paint.press(io.KEY_DOWN);
+    var i: usize = 0;
+    for (i < 3) {
+        ui.begin(?u, paint.keys(?ks[0], i));
+        view(?u, "v", text, n, ?tint, layout.cells(3));
+        ui.end(?u);
+        i = i + 1;
+    }
+
+    # two downs leave three lines from the third, the tab advancing to column 4
+    if (!paint.row_has(?u, 0, "-three"))      { ret 3; }
+    if (!paint.row_has(?u, 2, "five    six")) { ret 4; }
+    val c: *cell.Cell = buffer.at(?u.buf, 0, 0);
+    if (sel c.style.fg.none) { ret 5; }
+
+    ui.free(?u);
+}

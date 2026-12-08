@@ -1,0 +1,520 @@
+# a single-line text field with completion
+#
+# the field edits a caller's byte buffer in place and keeps its caret and
+# scroll in the state store. while it holds the focus it reads every key: a
+# plain character types, the arrows, home and end move, backspace and delete
+# erase, and the readline keys work (ctrl-a, ctrl-e, ctrl-b, ctrl-f, ctrl-d,
+# ctrl-u, ctrl-k, ctrl-w). a bracketed paste inserts with its line breaks
+# dropped. enter activates. keys it does not use, escape among them, are left
+# for the app.
+#
+# completion reads candidates through a source. tab completes the longest
+# prefix the candidates share, then cycles through them, and while the caret
+# is at the end the rest of the first candidate shows faint after it. with no
+# candidate, tab is left to move the focus.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
+
+use loom.core.buffer;
+use loom.core.cell;
+use loom.core.geom;
+use loom.core.io;
+use loom.core.layout;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.core.width;
+use loom.widgets.paint;
+use allo: std.allocator;
+use std.text.utf8;
+
+# the longest stem completion remembers while cycling
+val STEM: usize = 128;
+
+# a caller's text: bytes, how many are used, and room
+#
+# the field keeps data[len] a zero byte, so the text also reads as a str, and
+# so holds at most cap - 1 bytes.
+# ---
+# data: the bytes
+# len:  bytes used
+# cap:  bytes of room, the zero byte counted
+pub rec Text {
+    data: *u8;
+    len:  usize;
+    cap:  usize;
+}
+
+# a text over a caller's buffer, holding the str it starts with
+# ---
+# data: the buffer
+# cap:  its size in bytes
+# s:    the starting text, or nil, cut to fit
+# ret:  the text
+pub fun text(data: *u8, cap: usize, s: str) Text {
+    var t: Text = Text{data: data, len: 0, cap: cap};
+    if (cap > 0)  { data[0] = 0; }
+    if (s != nil) { set(?t, s, str_len(s)); }
+
+    ret t;
+}
+
+# the candidates a field completes from, through two calls on the caller's own value
+# ---
+# self:  the caller's value, handed to both calls
+# count: how many candidates complete the given bytes
+# item:  the candidate at an index for the given bytes
+pub rec Complete {
+    self:  ptr;
+    count: fun(ptr, *u8, usize) usize;
+    item:  fun(ptr, *u8, usize, usize) str;
+}
+
+# what a field keeps between frames
+# ---
+# caret:   the caret's byte offset
+# first:   the byte offset of the first byte shown
+# turn:    the candidate tab shows next while cycling
+# cycling: tab is cycling through candidates
+# seeded:  the caret was placed at the end on the first frame
+# nstem:   bytes of stem
+# stem:    the text the candidates are for while cycling
+rec Kept {
+    caret:   usize;
+    first:   usize;
+    turn:    usize;
+    cycling: bool;
+    seeded:  bool;
+    nstem:   usize;
+    stem:    [128]u8;
+}
+
+# replace a text's bytes, cut at a code point to fit
+# ---
+# t: the text
+# s: the bytes
+# n: how many
+pub fun set(t: *Text, s: *u8, n: usize) {
+    if (t.cap == 0) { ret; }
+
+    var m: usize = n;
+    if (m > t.cap - 1) { m = t.cap - 1; }
+    for (m > 0 && m < n && utf8.is_continuation(s[m])) { m = m - 1; }
+
+    var i: usize = 0;
+    for (i < m) {
+        t.data[i] = s[i];
+        i         = i + 1;
+    }
+    t.len     = m;
+    t.data[m] = 0;
+}
+
+# the offset of the code point before i
+# ---
+# t:   the text
+# i:   an offset
+# ret: the start of the code point before it, 0 at the start
+pub fun prev_cp(t: *Text, i: usize) usize {
+    if (i == 0) { ret 0; }
+
+    var j: usize = i - 1;
+    for (j > 0 && utf8.is_continuation(t.data[j])) { j = j - 1; }
+
+    ret j;
+}
+
+# the offset of the code point after i
+# ---
+# t:   the text
+# i:   an offset
+# ret: the start of the code point after it, len at the end
+pub fun next_cp(t: *Text, i: usize) usize {
+    if (i >= t.len) { ret t.len; }
+
+    var j: usize = i + 1;
+    for (j < t.len && utf8.is_continuation(t.data[j])) { j = j + 1; }
+
+    ret j;
+}
+
+# the start of the word before i
+fun word_left(t: *Text, i: usize) usize {
+    var j: usize = i;
+    for (j > 0 && t.data[j - 1] == ' ') { j = j - 1; }
+    for (j > 0 && t.data[j - 1] != ' ') { j = j - 1; }
+
+    ret j;
+}
+
+# the end of the word after i
+fun word_right(t: *Text, i: usize) usize {
+    var j: usize = i;
+    for (j < t.len && t.data[j] == ' ') { j = j + 1; }
+    for (j < t.len && t.data[j] != ' ') { j = j + 1; }
+
+    ret j;
+}
+
+# insert bytes at an offset when they fit whole
+# ---
+# t:   the text
+# at:  the offset
+# s:   the bytes
+# n:   how many
+# ret: whether they fit
+pub fun insert(t: *Text, at: usize, s: *u8, n: usize) bool {
+    if (t.cap == 0 || t.len + n > t.cap - 1) { ret false; }
+
+    var i: usize = t.len;
+    for (i > at) {
+        t.data[i + n - 1] = t.data[i - 1];
+        i                 = i - 1;
+    }
+    i = 0;
+    for (i < n) {
+        t.data[at + i] = s[i];
+        i              = i + 1;
+    }
+    t.len         = t.len + n;
+    t.data[t.len] = 0;
+
+    ret true;
+}
+
+# remove the bytes from lo up to hi
+# ---
+# t:  the text
+# lo: the first offset removed
+# hi: the offset after the last removed
+pub fun remove(t: *Text, lo: usize, hi: usize) {
+    if (hi <= lo || hi > t.len) { ret; }
+
+    var i: usize = hi;
+    for (i < t.len) {
+        t.data[lo + i - hi] = t.data[i];
+        i                   = i + 1;
+    }
+    t.len         = t.len - (hi - lo);
+    t.data[t.len] = 0;
+}
+
+# how many leading bytes two strs share
+fun shared(a: str, b: str) usize {
+    var i: usize = 0;
+    for (a[i] != 0 && a[i] == b[i]) { i = i + 1; }
+
+    ret i;
+}
+
+# complete with tab: the shared prefix first, then each candidate in turn
+# ---
+# t:   the text
+# k:   the field's state
+# c:   the candidates
+# ret: whether tab did something, so the field takes it
+fun complete(t: *Text, k: *Kept, c: *Complete) bool {
+    if (c == nil) { ret false; }
+    if (!k.cycling) {
+        if (t.len >= STEM) { ret false; }
+        set_stem(k, t);
+        k.turn = 0;
+    }
+
+    val n: usize = c.count(c.self, ?k.stem[0], k.nstem);
+    if (n == 0) {
+        k.cycling = false;
+        ret false;
+    }
+
+    val first: str = c.item(c.self, ?k.stem[0], k.nstem, 0);
+    if (n == 1) {
+        set(t, first, str_len(first));
+        k.cycling = false;
+        k.caret   = t.len;
+        ret true;
+    }
+
+    var common: usize = str_len(first);
+    var i:      usize = 1;
+    for (i < n) {
+        val m: usize = shared(first, c.item(c.self, ?k.stem[0], k.nstem, i));
+        if (m < common) { common = m; }
+        i = i + 1;
+    }
+    if (!k.cycling && common > t.len) {
+        set(t, first, common);
+        k.caret = t.len;
+        ret true;
+    }
+
+    val pick: str = c.item(c.self, ?k.stem[0], k.nstem, k.turn % n);
+    set(t, pick, str_len(pick));
+    k.turn    = k.turn + 1;
+    k.cycling = true;
+    k.caret   = t.len;
+
+    ret true;
+}
+
+# remember the text tab cycles candidates for
+fun set_stem(k: *Kept, t: *Text) {
+    var i: usize = 0;
+    for (i < t.len) {
+        k.stem[i] = t.data[i];
+        i         = i + 1;
+    }
+    k.stem[i] = 0;
+    k.nstem   = t.len;
+}
+
+# act on one key, reporting whether the field used it
+# ---
+# t:  the text
+# k:  the field's state
+# c:  the candidates, or nil
+# ky: the key
+# rs: the field's response, changed and activated set here
+fun edit(t: *Text, k: *Kept, c: *Complete, ky: io.Key, rs: *ui.Response) bool {
+    val ctrl: bool  = ky.mods == io.MOD_CTRL;
+    val was:  usize = t.len;
+
+    if (ky.code == io.KEY_TAB && ky.mods == 0) {
+        val did: bool = complete(t, k, c);
+        if (did) { rs.changed = true; }
+        ret did;
+    }
+    k.cycling = false;
+
+    if (io.is_text(ky)) {
+        var enc: [4]u8;
+        val n:   usize = utf8.encode(ky.code, ?enc[0], 4);
+        if (n > 0 && insert(t, k.caret, ?enc[0], n)) { k.caret = k.caret + n; }
+    }
+    or (ky.code == io.KEY_ENTER && ky.mods == 0) { rs.activated = true; }
+    or (ky.code == io.KEY_BACKSPACE && ky.mods == 0) {
+        val lo: usize = prev_cp(t, k.caret);
+        remove(t, lo, k.caret);
+        k.caret = lo;
+    }
+    or (ky.code == io.KEY_DELETE || ctrl && ky.code == 'd')                { remove(t, k.caret, next_cp(t, k.caret)); }
+    or (ky.code == io.KEY_LEFT && ky.mods == 0 || ctrl && ky.code == 'b')  { k.caret = prev_cp(t, k.caret); }
+    or (ky.code == io.KEY_RIGHT && ky.mods == 0 || ctrl && ky.code == 'f') { k.caret = next_cp(t, k.caret); }
+    or (ky.code == io.KEY_LEFT && ctrl)                                    { k.caret = word_left(t, k.caret); }
+    or (ky.code == io.KEY_RIGHT && ctrl)                                   { k.caret = word_right(t, k.caret); }
+    or (ky.code == io.KEY_HOME || ctrl && ky.code == 'a')                  { k.caret = 0; }
+    or (ky.code == io.KEY_END || ctrl && ky.code == 'e')                   { k.caret = t.len; }
+    or (ctrl && ky.code == 'u') {
+        remove(t, 0, k.caret);
+        k.caret = 0;
+    }
+    or (ctrl && ky.code == 'k') { remove(t, k.caret, t.len); }
+    or (ctrl && ky.code == 'w' || ky.code == io.KEY_BACKSPACE && ky.mods == io.MOD_ALT) {
+        val lo: usize = word_left(t, k.caret);
+        remove(t, lo, k.caret);
+        k.caret = lo;
+    }
+    or { ret false; }
+
+    if (t.len != was) { rs.changed = true; }
+
+    ret true;
+}
+
+# insert a paste at the caret, its line breaks and other controls dropped
+fun paste(t: *Text, k: *Kept, s: *u8, n: usize) bool {
+    var did: bool  = false;
+    var i:   usize = 0;
+    for (i < n) {
+        val b: u8 = s[i];
+        if (b >= 0x20 && b != 0x7F && insert(t, k.caret, ?s[i], 1)) {
+            k.caret = k.caret + 1;
+            did     = true;
+        }
+        i = i + 1;
+    }
+
+    ret did;
+}
+
+# a single-line text field over a caller's text
+# ---
+# u:    the ui to draw into
+# key:  the field's id
+# t:    the text it edits
+# hint: faint text shown while it is empty, or nil
+# c:    the candidates tab completes from, or nil for none
+# ret:  the response: changed when the text changed, activated on enter
+pub fun field(u: *ui.Ui, key: str, t: *Text, hint: str, c: *Complete) ui.Response {
+    val id:   u64         = ui.id(u, key);
+    val area: geom.Rect   = layout.next(u, layout.fill(), layout.cells(1));
+    var rs:   ui.Response = ui.interact(u, id, area);
+    val k:    *Kept       = ui.get[Kept](u, id);
+    if (!k.seeded) {
+        k.caret  = t.len;
+        k.seeded = true;
+    }
+    if (k.caret > t.len) { k.caret = t.len; }
+
+    if (rs.focused && ui.active(u)) {
+        ui.typing(u);
+        var i: usize = 0;
+        for (i < u.in.nkeys) {
+            val kp: *io.Key = ui.key_at(u, i);
+            if (kp != nil && edit(t, k, c, @kp, ?rs)) { ui.take_at(u, i); }
+            i = i + 1;
+        }
+        if (u.in.npaste > 0 && paste(t, k, u.in.paste, u.in.npaste)) {
+            k.cycling  = false;
+            rs.changed = true;
+        }
+        u.in.npaste = 0;
+    }
+
+    draw(u, area, t, k, hint, c, rs.focused);
+
+    ret rs;
+}
+
+# draw a field's text scrolled to show the caret, with the hint or the completion
+fun draw(u: *ui.Ui, area: geom.Rect, t: *Text, k: *Kept, hint: str, c: *Complete, focused: bool) {
+    val st: cell.Style = th.field(?u.theme, focused);
+    ui.fill(u, area, st);
+    if (area.w <= 0) { ret; }
+
+    # the shown span starts where the caret stays in view, a cell left for it at the end
+    if (k.caret < k.first) { k.first = k.caret; }
+    for (k.first < k.caret && width.text(?t.data[k.first], k.caret - k.first) >= area.w) {
+        k.first = next_cp(t, k.first);
+    }
+    if (k.first > t.len) { k.first = 0; }
+
+    val faint: cell.Style = cell.style(u.theme.muted, st.bg, st.attrs);
+    val end:   i32        = area.x + area.w;
+    val x:     i32        = buffer.text_to(?u.buf, area.x, area.y, ?t.data[k.first], t.len - k.first, st, end);
+    if (t.len == 0 && hint != nil) { ui.print_in(u, area, hint, faint); }
+
+    # the rest of the first candidate, faint, while the caret is at the end
+    if (focused && c != nil && k.caret == t.len && t.len > 0 && !k.cycling) {
+        if (c.count(c.self, t.data, t.len) > 0) {
+            val first: str = c.item(c.self, t.data, t.len, 0);
+            if (shared(first, t.data) == t.len) {
+                val rest: usize = str_len(first) - t.len;
+                buffer.text_to(?u.buf, x, area.y, ?first[t.len], rest, faint, end);
+            }
+        }
+    }
+
+    if (focused) {
+        val cx: i32 = area.x + width.text(?t.data[k.first], k.caret - k.first);
+        ui.set_cursor(u, cx, area.y);
+    }
+}
+
+# the test candidates: targets starting with the text
+#[testing]
+val TARGETS: [3]str = [3]str{"linux-x86_64", "linux-arm64", "darwin-aarch64"};
+
+# whether a str starts with n bytes
+#[testing]
+fun starts(s: str, p: *u8, n: usize) bool {
+    var i: usize = 0;
+    for (i < n) {
+        if (s[i] != p[i]) { ret false; }
+        i = i + 1;
+    }
+
+    ret true;
+}
+
+# how many test targets start with the text
+#[testing]
+fun count_targets(self: ptr, p: *u8, n: usize) usize {
+    var m: usize = 0;
+    var i: usize = 0;
+    for (i < 3) {
+        if (starts(TARGETS[i], p, n)) { m = m + 1; }
+        i = i + 1;
+    }
+
+    ret m;
+}
+
+# the test target at an index among those starting with the text
+#[testing]
+fun target_at(self: ptr, p: *u8, n: usize, at: usize) str {
+    var m: usize = 0;
+    var i: usize = 0;
+    for (i < 3) {
+        if (starts(TARGETS[i], p, n)) {
+            if (m == at) { ret TARGETS[i]; }
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+
+    ret nil;
+}
+
+# one frame of the test field pressing keys
+#[testing]
+fun frame(u: *ui.Ui, t: *Text, ks: *io.Key, n: usize) ui.Response {
+    var c: Complete = Complete{self: nil, count: count_targets, item: target_at};
+
+    ui.begin(u, paint.keys(ks, n));
+    val rs: ui.Response = field(u, "f", t, "target", ?c);
+    ui.end(u);
+
+    ret rs;
+}
+
+# the test field's text is s
+#[testing]
+fun holds(t: *Text, s: str) bool {
+    ret t.len == str_len(s) && starts(s, t.data, t.len);
+}
+
+test field__edits_and_completes {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var data: [32]u8;
+    var t:    Text = text(?data[0], 32, nil);
+    var ks:   [4]io.Key;
+    frame(?u, ?t, ?ks[0], 0);
+    if (!paint.screen_has(?u, "target")) { ret 2; }
+
+    ks[0] = paint.press('a');
+    ks[1] = paint.press('b');
+    ks[2] = paint.press(io.KEY_LEFT);
+    ks[3] = paint.press('X');
+    val typed: ui.Response = frame(?u, ?t, ?ks[0], 4);
+    if (!typed.changed || !holds(?t, "aXb")) { ret 3; }
+
+    ks[0] = io.Key{code: 'a', mods: io.MOD_CTRL};
+    ks[1] = io.Key{code: 'k', mods: io.MOD_CTRL};
+    frame(?u, ?t, ?ks[0], 2);
+    if (t.len != 0) { ret 4; }
+
+    ks[0] = paint.press('l');
+    ks[1] = paint.press(io.KEY_TAB);
+    frame(?u, ?t, ?ks[0], 2);
+    if (!holds(?t, "linux-")) { ret 5; }
+
+    ks[0] = paint.press(io.KEY_TAB);
+    frame(?u, ?t, ?ks[0], 1);
+    if (!holds(?t, "linux-x86_64")) { ret 6; }
+    frame(?u, ?t, ?ks[0], 1);
+    if (!holds(?t, "linux-arm64")) { ret 7; }
+
+    ks[0] = paint.press(io.KEY_ENTER);
+    val done: ui.Response = frame(?u, ?t, ?ks[0], 1);
+    if (!done.activated) { ret 8; }
+
+    ui.free(?u);
+}

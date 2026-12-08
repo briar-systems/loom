@@ -8,3 +8,6 @@ fwd loom.widgets.tree;
 fwd loom.widgets.table;
 fwd loom.widgets.modal;
 fwd loom.widgets.confirm;
+fwd loom.widgets.field;
+fwd loom.widgets.picker;
+fwd loom.widgets.view;

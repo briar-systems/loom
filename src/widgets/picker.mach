@@ -1,0 +1,250 @@
+# a popup picker: one of a list of options, narrowed by typing
+#
+# the caller draws the picker while its flag is set. typing narrows the list
+# to the options holding the typed text, any case, backspace widens it, the
+# arrows and page keys move the selection, enter chooses and escape closes
+# without choosing. the selection starts on the current choice.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.size.usize;
+use std.types.string.str;
+
+use loom.core.cell;
+use loom.core.geom;
+use loom.core.io;
+use loom.core.layout;
+use loom.core.state;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.widgets.field;
+use loom.widgets.modal;
+use loom.widgets.paint;
+use loom.widgets.rows;
+use allo: std.allocator;
+use std.text.utf8;
+
+# the most bytes of narrowing text
+val FILTER: usize = 64;
+
+# what a picker keeps while open
+# ---
+# row:    the selected row of the narrowed list
+# len:    bytes of narrowing text
+# seeded: the selection was put on the current choice
+# filter: the narrowing text
+rec Kept {
+    row:    usize;
+    len:    usize;
+    seeded: bool;
+    filter: [64]u8;
+}
+
+# a byte in lower case, ascii only
+fun lower(b: u8) u8 {
+    if (b >= 'A' && b <= 'Z') { ret b + 32; }
+
+    ret b;
+}
+
+# whether an option holds the narrowing text, any case
+# ---
+# s:   the option
+# f:   the text
+# n:   its length
+# ret: it holds it, always for no text
+pub fun matches(s: str, f: *u8, n: usize) bool {
+    if (n == 0) { ret true; }
+
+    var i: usize = 0;
+    for (s[i] != 0) {
+        var j: usize = 0;
+        for (j < n && s[i + j] != 0 && lower(s[i + j]) == lower(f[j])) { j = j + 1; }
+        if (j == n) { ret true; }
+        i = i + 1;
+    }
+
+    ret false;
+}
+
+# the option at a row of the narrowed list, or n past the end
+fun option_at(options: *str, n: usize, k: *Kept, row: usize) usize {
+    var m: usize = 0;
+    var i: usize = 0;
+    for (i < n) {
+        if (matches(options[i], ?k.filter[0], k.len)) {
+            if (m == row) { ret i; }
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+
+    ret n;
+}
+
+# narrow with the typed keys, reporting whether the text changed
+fun narrow(u: *ui.Ui, k: *Kept) bool {
+    var t:   field.Text = field.Text{data: ?k.filter[0], len: k.len, cap: FILTER};
+    var did: bool       = false;
+    var i:   usize      = 0;
+    for (i < u.in.nkeys) {
+        val kp: *io.Key = ui.key_at(u, i);
+        if (kp != nil && io.is_text(@kp)) {
+            var enc: [4]u8;
+            val n:   usize = utf8.encode(kp.code, ?enc[0], 4);
+            field.insert(?t, t.len, ?enc[0], n);
+            ui.take_at(u, i);
+            did = true;
+        }
+        or (kp != nil && kp.code == io.KEY_BACKSPACE && kp.mods == 0) {
+            field.remove(?t, field.prev_cp(?t, t.len), t.len);
+            ui.take_at(u, i);
+            did = true;
+        }
+        i = i + 1;
+    }
+    k.len = t.len;
+
+    ret did;
+}
+
+# close the picker and forget what it kept
+fun close(u: *ui.Ui, id: u64, open: *bool) {
+    @open = false;
+    state.drop[Kept](?u.store, id);
+    ui.redraw(u);
+}
+
+# a popup list of options while open is set, clearing open when it closes
+# ---
+# u:       the ui to draw into
+# key:     the picker's id
+# title:   its title
+# options: the options
+# n:       how many
+# choice:  the chosen option, set when one is chosen
+# open:    whether it is open, cleared when it closes
+# ret:     the response: activated when an option was chosen, changed when the choice changed
+pub fun picker(u: *ui.Ui, key: str, title: str, options: *str, n: usize, choice: *usize, open: *bool) ui.Response {
+    var out: ui.Response;
+    if (!@open) { ret out; }
+
+    var w: i32   = ui.text_width(title) + 8;
+    var i: usize = 0;
+    for (i < n) {
+        w = geom.max(w, ui.text_width(options[i]) + 8);
+        i = i + 1;
+    }
+    val tall: i32         = geom.min(n::i32, 12) + 3;
+    val m:    modal.Modal = modal.begin(u, key, title, geom.max(w, 32), tall);
+    val k:    *Kept       = ui.get[Kept](u, m.id);
+    out.id = m.id;
+
+    # narrow first, so the line and the list show the text typed this frame
+    val list:  u64  = ui.id(u, "list");
+    val keyed: bool = ui.focused(u, list) && ui.active(u);
+    if (keyed) {
+        ui.typing(u);
+        if (narrow(u, k)) { k.row = 0; }
+    }
+
+    val line: geom.Rect = layout.next(u, layout.fill(), layout.cells(1));
+    var x:    i32       = ui.print(u, line.x, line.y, "/ ", th.muted(?u.theme));
+    x = ui.print_n(u, x, line.y, ?k.filter[0], k.len, th.overlay(?u.theme));
+    if (keyed) { ui.set_cursor(u, x, line.y); }
+
+    var shown: usize = 0;
+    i = 0;
+    for (i < n) {
+        if (matches(options[i], ?k.filter[0], k.len)) { shown = shown + 1; }
+        i = i + 1;
+    }
+    var r: rows.Rows = rows.begin_id(u, list, shown, layout.fill());
+
+    if (!k.seeded) {
+        k.seeded = true;
+        if (@choice < n) { k.row = @choice; }
+        rows.reveal(u, ?r, k.row);
+    }
+    if (k.row >= shown && shown > 0) { k.row = shown - 1; }
+
+    rows.apply(u, ?r, ?k.row);
+    var chosen: usize = n;
+    if (keyed && ui.take(u, io.KEY_ENTER)) { chosen = option_at(options, n, k, k.row); }
+    val gone: bool = keyed && modal.dismissed(u);
+
+    var row: usize = 0;
+    i = 0;
+    for (i < n) {
+        if (matches(options[i], ?k.filter[0], k.len)) {
+            if (row >= r.first && row < r.last) {
+                rows.next(u, ?r);
+                rows.select(u, ?r, ?k.row);
+                val rr: geom.Rect = geom.pad(r.rect, geom.Edges{top: 0, right: 1, bottom: 0, left: 1});
+                ui.print_in(u, rr, options[i], rows.style(u, ?r, k.row));
+            }
+            row = row + 1;
+        }
+        i = i + 1;
+    }
+    rows.end(u, ?r);
+    out.focused = r.focused;
+    modal.end(u, m);
+
+    if (chosen < n) {
+        out.changed   = chosen != @choice;
+        out.activated = true;
+        @choice       = chosen;
+        close(u, m.id, open);
+    }
+    or (gone) { close(u, m.id, open); }
+
+    ret out;
+}
+
+# the test options
+#[testing]
+val OPTIONS: [4]str = [4]str{"static", "shared", "bin", "object"};
+
+# one frame of the test picker pressing keys
+#[testing]
+fun frame(u: *ui.Ui, ks: *io.Key, n: usize, choice: *usize, open: *bool) ui.Response {
+    ui.begin(u, paint.keys(ks, n));
+    val rs: ui.Response = picker(u, "p", "kind", ?OPTIONS[0], 4, choice, open);
+    ui.end(u);
+
+    ret rs;
+}
+
+test picker__narrows_moves_and_chooses {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var choice: usize = 2;
+    var open:   bool  = true;
+    var ks:     [3]io.Key;
+    frame(?u, ?ks[0], 0, ?choice, ?open);
+    frame(?u, ?ks[0], 0, ?choice, ?open);
+    if (!paint.screen_has(?u, "object")) { ret 2; }
+
+    # "s" narrows to static and shared, down then enter picks shared
+    ks[0] = paint.press('S');
+    ks[1] = paint.press(io.KEY_DOWN);
+    frame(?u, ?ks[0], 2, ?choice, ?open);
+    if (paint.screen_has(?u, "object")) { ret 3; }
+    ks[0] = paint.press(io.KEY_ENTER);
+    val rs: ui.Response = frame(?u, ?ks[0], 1, ?choice, ?open);
+    if (!rs.activated || choice != 1 || open) { ret 4; }
+
+    # escape closes without choosing
+    open = true;
+    frame(?u, ?ks[0], 0, ?choice, ?open);
+    frame(?u, ?ks[0], 0, ?choice, ?open);
+    ks[0] = paint.press(io.KEY_ESCAPE);
+    frame(?u, ?ks[0], 1, ?choice, ?open);
+    if (open || choice != 1) { ret 5; }
+
+    ui.free(?u);
+}
