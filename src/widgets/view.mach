@@ -123,8 +123,8 @@ pub fun view(u: *ui.Ui, key: str, s: *u8, n: usize, tint: *Tint, h: ui.Size) ui.
         if (ui.take(u, io.KEY_PAGE_DOWN)) { k.top = k.top + page; }
         if (ui.take(u, io.KEY_HOME))      { k.top = 0; }
         if (ui.take(u, io.KEY_END))       { k.top = most; }
-        if (ui.take(u, io.KEY_LEFT))      { k.left = geom.max(k.left - SIDE, 0); }
-        if (ui.take(u, io.KEY_RIGHT))     { k.left = k.left + SIDE; }
+        for (ui.take(u, io.KEY_LEFT)) { k.left = geom.max(k.left - SIDE, 0); }
+        for (ui.take(u, io.KEY_RIGHT)) { k.left = k.left + SIDE; }
     }
     if (k.top > most) { k.top = most; }
 

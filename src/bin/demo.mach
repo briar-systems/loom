@@ -1,67 +1,706 @@
+# loom's demo: a mock of an interactive manifest editor using every widget
+#
+# the left panel is a tree of manifest sections, the right a table of the
+# selected section's settings. enter edits a setting: a text field with
+# completion, a picker for a fixed set of choices, or a toggle. r resets a
+# setting after a confirm, v shows the edits as a diff, tab moves between the
+# panels and q or ctrl-c quits, asking first when there are edits. the status
+# line shows the command line that would make the selected setting. pass
+# --ascii to draw with ascii lines.
+
 use allo: std.allocator;
 use std.allocator.page;
 use std.print;
 use std.runtime;
+use std.types.bool.bool;
+use std.types.bool.false;
 use std.types.bool.true;
 use std.types.error.err;
 use std.types.result.res;
 use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_equals;
+use std.types.string.str_len;
 
-use loom.core.buffer;
 use loom.core.cell;
-use loom.core.color;
+use loom.core.geom;
 use loom.core.io;
-use loom.core.lines;
-use loom.core.render;
+use loom.core.layout;
 use loom.core.session;
+use th: loom.core.theme;
+use loom.core.ui;
+use loom.widgets.confirm;
+use loom.widgets.field;
+use loom.widgets.label;
+use loom.widgets.modal;
+use loom.widgets.panel;
+use loom.widgets.picker;
+use loom.widgets.table;
+use loom.widgets.tree;
+use loom.widgets.view;
+
+# bytes a setting's value holds
+val VALUE: usize = 64;
+
+# the most settings and sections
+val MAX_ENTRIES:  usize = 48;
+val MAX_SECTIONS: usize = 24;
+
+# how a setting is edited
+# ---
+# text:   a text field, completing from options when it has any
+# choice: a picker over options
+# flag:   enter toggles true and false
+tag Kind: u8 {
+    text;
+    choice;
+    flag;
+}
+
+# one setting
+# ---
+# key:      its name in its section
+# desc:     what it does
+# kind:     how it is edited
+# options:  the choices or completions, or nil
+# noptions: how many
+# base:     its value in the file as loaded
+# value:    its value now
+# len:      bytes of value
+rec Entry {
+    key:      str;
+    desc:     str;
+    kind:     Kind;
+    options:  *str;
+    noptions: usize;
+    base:     str;
+    value:    [64]u8;
+    len:      usize;
+}
+
+# one section of the manifest
+# ---
+# key:    its tree key
+# parent: its parent's key, 0 for the root
+# name:   its label in the tree
+# path:   its dotted path in the manifest
+# first:  its first setting
+# count:  how many settings, 0 for a group
+rec Section {
+    key:    u64;
+    parent: u64;
+    name:   str;
+    path:   str;
+    first:  usize;
+    count:  usize;
+}
+
+# text built up a piece at a time, always zero-terminated
+# ---
+# b: the bytes
+# n: bytes used
+rec Line {
+    b: [256]u8;
+    n: usize;
+}
+
+# the demo's whole state
+# ---
+# entries:   the settings
+# nentries:  how many
+# sections:  the sections
+# nsect:     how many
+# section:   the selected section's key
+# row:       the selected setting's row
+# editing:   the edit dialog is open
+# draft:     the edit dialog's bytes
+# text:      the text over draft
+# picking:   the picker is open
+# choice:    the picker's choice
+# resetting: the reset dialog is open
+# quitting:  the quit dialog is open
+# diffing:   the diff is open
+# diff:      the diff's bytes
+# ndiff:     bytes of diff
+# quit:      the loop ends after this frame
+# status:    the last thing done
+pub rec App {
+    entries:   [48]Entry;
+    nentries:  usize;
+    sections:  [24]Section;
+    nsect:     usize;
+    section:   u64;
+    row:       usize;
+    editing:   bool;
+    draft:     [64]u8;
+    text:      field.Text;
+    picking:   bool;
+    choice:    usize;
+    resetting: bool;
+    quitting:  bool;
+    diffing:   bool;
+    diff:      [8192]u8;
+    ndiff:     usize;
+    quit:      bool;
+    status:    Line;
+}
+
+val ARCHES:  [5]str = [5]str{"x86_64", "aarch64", "riscv64", "riscv32", "wasm32"};
+val SYSES:   [6]str = [6]str{"linux", "darwin", "windows", "freestanding", "uefi", "wasi"};
+val ABIS:    [5]str = [5]str{"sysv64", "win64", "aapcs64", "darwinpcs", "lp64d"};
+val KINDS:   [5]str = [5]str{"bin", "static", "shared", "object", "module"};
+val SIMDS:   [2]str = [2]str{"scalarize", "require"};
+val TARGETS: [5]str = [5]str{"linux-x86_64", "linux-arm64", "windows-x86_64", "darwin-x86_64", "darwin-aarch64"};
+
+# append a str to a line, cut to fit
+fun add(l: *Line, s: str) {
+    add_n(l, s, str_len(s));
+}
+
+# append n bytes to a line, cut to fit
+fun add_n(l: *Line, s: *u8, n: usize) {
+    var i: usize = 0;
+    for (i < n && l.n + 1 < 256) {
+        l.b[l.n] = s[i];
+        l.n      = l.n + 1;
+        i        = i + 1;
+    }
+    l.b[l.n] = 0;
+}
+
+# a line holding one str
+fun line(s: str) Line {
+    var l: Line;
+    add(?l, s);
+
+    ret l;
+}
+
+# open a section, its settings added after it
+fun section(app: *App, key: u64, parent: u64, name: str, path: str) {
+    if (app.nsect >= MAX_SECTIONS) { ret; }
+
+    app.sections[app.nsect] = Section{key: key, parent: parent, name: name, path: path, first: app.nentries, count: 0};
+    app.nsect               = app.nsect + 1;
+}
+
+# add a setting to the last section
+fun entry(app: *App, key: str, desc: str, kind: Kind, options: *str, n: usize, base: str) {
+    if (app.nentries >= MAX_ENTRIES || app.nsect == 0) { ret; }
+
+    var e: *Entry = ?app.entries[app.nentries];
+    e.key      = key;
+    e.desc     = desc;
+    e.kind     = kind;
+    e.options  = options;
+    e.noptions = n;
+    e.base     = base;
+    put_value(e, base, str_len(base));
+    app.nentries                      = app.nentries + 1;
+    app.sections[app.nsect - 1].count = app.sections[app.nsect - 1].count + 1;
+}
+
+# set a setting's value
+fun put_value(e: *Entry, s: *u8, n: usize) {
+    var m: usize = n;
+    if (m > VALUE - 1) { m = VALUE - 1; }
+    var i: usize = 0;
+    for (i < m) {
+        e.value[i] = s[i];
+        i          = i + 1;
+    }
+    e.value[m] = 0;
+    e.len      = m;
+}
+
+# whether a setting differs from the file
+fun edited(e: *Entry) bool {
+    ret !str_equals(?e.value[0], e.base);
+}
+
+# a target section with its three settings
+fun target(app: *App, key: u64, name: str, path: str, arch: str, sys: str, abi: str) {
+    section(app, key, 2, name, path);
+    entry(app, "arch", "the instruction set the target runs", Kind.text{}, ?ARCHES[0], 5, arch);
+    entry(app, "sys", "the operating system, or freestanding", Kind.text{}, ?SYSES[0], 6, sys);
+    entry(app, "abi", "the calling convention", Kind.text{}, ?ABIS[0], 5, abi);
+}
+
+# a profile section with its three settings
+fun profile(app: *App, key: u64, name: str, path: str, optimize: str, debug: str) {
+    section(app, key, 4, name, path);
+    entry(app, "optimize", "run the optimizer", Kind.flag{}, nil, 0, optimize);
+    entry(app, "debug", "emit debug information", Kind.flag{}, nil, 0, debug);
+    entry(app, "simd", "lower vectors to scalars, or refuse targets without them", Kind.choice{}, ?SIMDS[0], 2, "scalarize");
+}
+
+# fill the demo's manifest
+fun setup(app: *App) {
+    section(app, 1, 0, "project", "project");
+    entry(app, "id", "the project's id, the first segment of its module paths", Kind.text{}, nil, 0, "app");
+    entry(app, "version", "the project's version, semver", Kind.text{}, nil, 0, "0.1.0");
+    entry(app, "mach", "the compiler versions the project builds with", Kind.text{}, nil, 0, "^7.12");
+    entry(app, "src", "the source directory", Kind.text{}, nil, 0, "src");
+    entry(app, "work", "where builds go", Kind.text{}, nil, 0, "out/{target.name}/{profile.name}");
+
+    section(app, 2, 0, "target", "target");
+    target(app, 21, "linux-x86_64", "target.linux-x86_64", "x86_64", "linux", "sysv64");
+    target(app, 22, "windows-x86_64", "target.windows-x86_64", "x86_64", "windows", "win64");
+    target(app, 23, "darwin-aarch64", "target.darwin-aarch64", "aarch64", "darwin", "darwinpcs");
+
+    section(app, 3, 0, "artifact", "artifact");
+    section(app, 31, 3, "app", "artifact.app");
+    entry(app, "kind", "what the build makes", Kind.choice{}, ?KINDS[0], 5, "bin");
+    entry(app, "entry", "the root module, under src", Kind.text{}, nil, 0, "bin/main.mach");
+    entry(app, "out", "where the artifact is written", Kind.text{}, nil, 0, "{project.work}/bin/app{artifact.suffix}");
+    entry(app, "targets", "the targets it builds for", Kind.text{}, ?TARGETS[0], 5, "*");
+    entry(app, "default", "build it when no artifact is named", Kind.flag{}, nil, 0, "true");
+
+    section(app, 4, 0, "profile", "profile");
+    profile(app, 41, "debug", "profile.debug", "false", "true");
+    profile(app, 42, "release", "profile.release", "true", "false");
+
+    section(app, 5, 0, "dep", "dep");
+    section(app, 51, 5, "std", "dep.std");
+    entry(app, "git", "where the dependency is fetched from", Kind.text{}, nil, 0, "https://github.com/briar-systems/mach-std");
+    entry(app, "version", "the versions it may resolve to", Kind.text{}, nil, 0, "^10.0.0");
+
+    app.section = 1;
+    app.text    = field.text(?app.draft[0], VALUE, nil);
+}
+
+# the section with a tree key, or nil
+fun find(app: *App, key: u64) *Section {
+    var i: usize = 0;
+    for (i < app.nsect) {
+        if (app.sections[i].key == key) { ret ?app.sections[i]; }
+        i = i + 1;
+    }
+
+    ret nil;
+}
+
+# the tree source: how many sections sit under a parent
+fun kids(self: ptr, parent: u64) usize {
+    val app: *App  = self::*App;
+    var n:   usize = 0;
+    var i:   usize = 0;
+    for (i < app.nsect) {
+        if (app.sections[i].parent == parent) { n = n + 1; }
+        i = i + 1;
+    }
+
+    ret n;
+}
+
+# the tree source: the section at an index under a parent
+fun kid(self: ptr, parent: u64, at: usize) tree.Node {
+    val app: *App  = self::*App;
+    var n:   usize = 0;
+    var i:   usize = 0;
+    for (i < app.nsect) {
+        val s: *Section = ?app.sections[i];
+        if (s.parent == parent) {
+            if (n == at) { ret tree.Node{key: s.key, label: s.name, leaf: kids(self, s.key) == 0}; }
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+
+    ret tree.Node{};
+}
+
+# the completion source over a setting's options: those starting with the text
+fun complete_count(self: ptr, p: *u8, n: usize) usize {
+    val e: *Entry = self::*Entry;
+    var m: usize  = 0;
+    var i: usize  = 0;
+    for (i < e.noptions) {
+        if (starts(e.options[i], p, n)) { m = m + 1; }
+        i = i + 1;
+    }
+
+    ret m;
+}
+
+# the completion source: the option at an index among those starting with the text
+fun complete_item(self: ptr, p: *u8, n: usize, at: usize) str {
+    val e: *Entry = self::*Entry;
+    var m: usize  = 0;
+    var i: usize  = 0;
+    for (i < e.noptions) {
+        if (starts(e.options[i], p, n)) {
+            if (m == at) { ret e.options[i]; }
+            m = m + 1;
+        }
+        i = i + 1;
+    }
+
+    ret nil;
+}
+
+# whether a str starts with n bytes
+fun starts(s: str, p: *u8, n: usize) bool {
+    var i: usize = 0;
+    for (i < n) {
+        if (s[i] != p[i]) { ret false; }
+        i = i + 1;
+    }
+
+    ret true;
+}
+
+# the diff's line styles: additions in the success color, removals in danger, headers muted
+fun tint_diff(self: ptr, t: *th.Theme, s: *u8, n: usize) cell.Style {
+    if (n > 0 && s[0] == '+') { ret th.tint(t, t.success); }
+    if (n > 0 && s[0] == '-') { ret th.tint(t, t.danger); }
+    if (n > 0 && s[0] == '[') { ret cell.style(t.primary, t.background, cell.BOLD); }
+
+    ret th.muted(t);
+}
+
+# append to the diff, cut to fit
+fun diff_add(app: *App, s: *u8, n: usize) {
+    var i: usize = 0;
+    for (i < n && app.ndiff < 8192) {
+        app.diff[app.ndiff] = s[i];
+        app.ndiff           = app.ndiff + 1;
+        i                   = i + 1;
+    }
+}
+
+# write the edits as a diff of the manifest
+fun build_diff(app: *App) {
+    app.ndiff = 0;
+    var any: bool  = false;
+    var i:   usize = 0;
+    for (i < app.nsect) {
+        val s:    *Section = ?app.sections[i];
+        var head: bool     = false;
+        var j:    usize    = 0;
+        for (j < s.count) {
+            val e: *Entry = ?app.entries[s.first + j];
+            if (edited(e)) {
+                if (!head) {
+                    diff_add(app, "[", 1);
+                    diff_add(app, s.path, str_len(s.path));
+                    diff_add(app, "]\n", 2);
+                    head = true;
+                }
+                diff_add(app, "-", 1);
+                diff_add(app, e.key, str_len(e.key));
+                diff_add(app, " = \"", 4);
+                diff_add(app, e.base, str_len(e.base));
+                diff_add(app, "\"\n+", 3);
+                diff_add(app, e.key, str_len(e.key));
+                diff_add(app, " = \"", 4);
+                diff_add(app, ?e.value[0], e.len);
+                diff_add(app, "\"\n", 2);
+                any = true;
+            }
+            j = j + 1;
+        }
+        if (head) { diff_add(app, "\n", 1); }
+        i = i + 1;
+    }
+    if (!any) {
+        val none: str = "no edits\n";
+        diff_add(app, none, str_len(none));
+    }
+}
+
+# how many settings differ from the file
+fun edits(app: *App) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    for (i < app.nentries) {
+        if (edited(?app.entries[i])) { n = n + 1; }
+        i = i + 1;
+    }
+
+    ret n;
+}
+
+# the selected setting, or nil when the section has none
+fun current(app: *App) *Entry {
+    val s: *Section = find(app, app.section);
+    if (s == nil || s.count == 0) { ret nil; }
+    if (app.row >= s.count)       { app.row = s.count - 1; }
+
+    ret ?app.entries[s.first + app.row];
+}
+
+# the command that sets the selected setting
+fun cli(app: *App) Line {
+    val s: *Section = find(app, app.section);
+    val e: *Entry   = current(app);
+    if (e == nil) { ret line("select a section with settings"); }
+
+    var l: Line = line("mach project set ");
+    add(?l, s.path);
+    add(?l, ".");
+    add(?l, e.key);
+    add(?l, " ");
+    add_n(?l, ?e.value[0], e.len);
+
+    ret l;
+}
+
+# record what was done in the status
+fun did(app: *App, what: str, e: *Entry) {
+    app.status = line(what);
+    add(?app.status, " ");
+    add(?app.status, e.key);
+}
+
+# begin editing the selected setting by its kind
+fun edit(u: *ui.Ui, app: *App) {
+    val e: *Entry = current(app);
+    if (e == nil) { ret; }
+
+    if (sel e.kind.flag) {
+        if (str_equals(?e.value[0], "true")) { put_value(e, "false", 5); }
+        or                                   { put_value(e, "true", 4); }
+        did(app, "toggled", e);
+        ret;
+    }
+    if (sel e.kind.choice) {
+        app.choice = 0;
+        var i: usize = 0;
+        for (i < e.noptions) {
+            if (str_equals(e.options[i], ?e.value[0])) { app.choice = i; }
+            i = i + 1;
+        }
+        app.picking = true;
+        ret;
+    }
+
+    field.set(?app.text, ?e.value[0], e.len);
+    app.editing = true;
+}
+
+# the sections and settings panels
+fun panels(u: *ui.Ui, app: *App, body: geom.Rect) {
+    layout.push(u, body, ui.Axis.row{}, 0);
+
+    var src: tree.Source = tree.Source{self: app::ptr, count: kids, child: kid};
+    layout.width(u, layout.cells(geom.clamp(body.w / 3, 18, 30)));
+    val left: panel.Panel = panel.begin_panel(u, "sections");
+    val was:  u64         = app.section;
+    tree.view(u, "sections", ?src, ?app.section, layout.fill());
+    if (app.section != was) { app.row = 0; }
+    panel.end_panel(u, left);
+
+    val s:     *Section = find(app, app.section);
+    var title: Line     = line("settings");
+    if (s != nil) {
+        add(?title, ": ");
+        add(?title, s.path);
+    }
+    val right: panel.Panel = panel.begin_panel(u, ?title.b[0]);
+    var cols:  [3]table.Column;
+    cols[0] = table.Column{title: "key", width: layout.cells(10)};
+    cols[1] = table.Column{title: "value", width: layout.fill()};
+    cols[2] = table.Column{title: "state", width: layout.cells(7)};
+
+    var count: usize = 0;
+    var first: usize = 0;
+    if (s != nil) {
+        count = s.count;
+        first = s.first;
+    }
+    var t: table.Table = table.begin(u, "settings", ?cols[0], 3, count, layout.fill());
+    for (table.next(u, ?t)) {
+        val rs: ui.Response = table.select(u, ?t, ?app.row);
+        val e:  *Entry      = ?app.entries[first + table.index(?t)];
+        val st: cell.Style  = table.style(u, ?t, app.row);
+        table.text(u, ?t, 0, e.key, st);
+        table.text(u, ?t, 1, ?e.value[0], st);
+        if (edited(e)) {
+            var mark: cell.Style = th.tint(?u.theme, u.theme.warning);
+            if (app.row == table.index(?t)) { mark = st; }
+            table.text(u, ?t, 2, "edited", mark);
+        }
+        if (rs.activated) { edit(u, app); }
+    }
+    table.end(u, ?t);
+    if (count == 0) {
+        layout.put(u, geom.pad(right.rect, geom.Edges{top: 2, right: 2, bottom: 1, left: 2}));
+        label.hint(u, "a group: open it in the tree with right or enter");
+    }
+    panel.end_panel(u, right);
+
+    layout.pop(u);
+}
+
+# the dialogs, each drawn while its flag is set
+fun dialogs(u: *ui.Ui, app: *App) {
+    val e: *Entry = current(app);
+
+    if (app.editing && e != nil) {
+        var title: Line = line("edit ");
+        add(?title, e.key);
+        val m: modal.Modal = modal.begin(u, "edit", ?title.b[0], 64, 7);
+        label.hint(u, e.desc);
+        layout.space(u, 1);
+        var c:  field.Complete  = field.Complete{self: e::ptr, count: complete_count, item: complete_item};
+        var cp: *field.Complete = nil;
+        if (e.noptions > 0) { cp = ?c; }
+        val rs: ui.Response = field.field(u, "value", ?app.text, "a value", cp);
+        layout.space(u, 1);
+        label.hint(u, "enter keeps it, escape drops it, tab completes");
+        if (rs.activated) {
+            put_value(e, app.text.data, app.text.len);
+            app.editing = false;
+            did(app, "set", e);
+        }
+        or (modal.dismissed(u)) { app.editing = false; }
+        modal.end(u, m);
+    }
+
+    if (app.picking && e != nil) {
+        val rs: ui.Response = picker.picker(u, "pick", e.key, e.options, e.noptions, ?app.choice, ?app.picking);
+        if (rs.activated) {
+            val o: str = e.options[app.choice];
+            put_value(e, o, str_len(o));
+            did(app, "picked", e);
+        }
+    }
+
+    if (app.resetting && e != nil) {
+        var q: Line = line("reset ");
+        add(?q, e.key);
+        add(?q, " to \"");
+        add(?q, e.base);
+        add(?q, "\"?");
+        val got: confirm.Answer = confirm.confirm(u, "reset", "reset", ?q.b[0], ?app.resetting);
+        if (sel got.yes) {
+            put_value(e, e.base, str_len(e.base));
+            did(app, "reset", e);
+        }
+    }
+
+    if (app.diffing) {
+        val w:    i32         = geom.min(u.screen.w - 4, 72);
+        val h:    i32         = geom.min(u.screen.h - 2, 20);
+        val m:    modal.Modal = modal.begin(u, "diff", "mach.toml: edits", w, h);
+        var tint: view.Tint   = view.Tint{self: nil, style: tint_diff};
+        view.view(u, "diff", ?app.diff[0], app.ndiff, ?tint, layout.fill());
+        if (modal.dismissed(u) || ui.take(u, 'q') || ui.take(u, 'v')) { app.diffing = false; }
+        modal.end(u, m);
+    }
+
+    if (app.quitting) {
+        val got: confirm.Answer = confirm.confirm(u, "quit", "quit", "quit and drop every edit?", ?app.quitting);
+        if (sel got.yes) { app.quit = true; }
+    }
+}
+
+# the app's own keys, after the widgets took theirs
+fun shortcuts(u: *ui.Ui, app: *App) {
+    if (ui.take_chord(u, 'c', io.MOD_CTRL) || ui.take(u, 'q')) {
+        if (edits(app) == 0) { app.quit = true; }
+        or                   { app.quitting = true; }
+    }
+    if (ui.take(u, 'r') && current(app) != nil) { app.resetting = true; }
+    if (ui.take(u, 'v')) {
+        build_diff(app);
+        app.diffing = true;
+    }
+}
+
+# one frame of the whole demo
+fun frame(u: *ui.Ui, app: *App) {
+    var body: geom.Rect = u.screen;
+    val keys: geom.Rect = geom.cut_bottom(?body, 1);
+    val bar:  geom.Rect = geom.cut_bottom(?body, 1);
+    val desc: geom.Rect = geom.cut_bottom(?body, 1);
+
+    panels(u, app, body);
+
+    val e: *Entry = current(app);
+    layout.put(u, desc);
+    if (e != nil) { label.hint(u, e.desc); }
+    or            { label.hint(u, ""); }
+
+    var status: Line = cli(app);
+    if (app.status.n > 0) {
+        add(?status, "   (");
+        add_n(?status, ?app.status.b[0], app.status.n);
+        add(?status, ")");
+    }
+    layout.put(u, bar);
+    label.bar(u, ?status.b[0]);
+
+    var hints: [6]label.Hint;
+    hints[0] = label.Hint{key: "tab", label: "panel"};
+    hints[1] = label.Hint{key: "enter", label: "edit"};
+    hints[2] = label.Hint{key: "r", label: "reset"};
+    hints[3] = label.Hint{key: "v", label: "diff"};
+    hints[4] = label.Hint{key: "q", label: "quit"};
+    hints[5] = label.Hint{key: "esc", label: "close"};
+    layout.put(u, keys);
+    label.keys(u, ?hints[0], 6);
+
+    dialogs(u, app);
+    shortcuts(u, app);
+}
+
+# whether an argument was passed
+fun has_arg(argc: i64, argv: **u8, s: str) bool {
+    var i: i64 = 1;
+    for (i < argc) {
+        if (str_equals(argv[i], s)) { ret true; }
+        i = i + 1;
+    }
+
+    ret false;
+}
 
 #[symbol("main")]
 fun main(argc: i64, argv: **u8) i64 {
-    var a:  allo.Allocator;
-    val pe: err[allo.Error] = page.make(?a);
-    if (sel pe.err) { ret 1; }
+    var a:    allo.Allocator;
+    val made: err[allo.Error] = page.make(?a);
+    if (sel made.err) { ret 1; }
 
-    var s: session.Session;
-    val e: err[session.Error] = session.enter(?s, ?a, session.Options{paste: true});
-    if (sel e.err) {
-        val why: session.Error = e.err;
-        if (sel why.unsupported) { print.eprintlnf("loom: {}", session.reason(why.unsupported)); }
+    val can: err[session.Unsupported] = session.supported();
+    if (sel can.err) {
+        print.eprintlnf("loom demo: {}", session.reason(can.err));
+        ret 2;
+    }
+
+    var s:  session.Session;
+    val on: err[session.Error] = session.enter(?s, ?a, session.Options{paste: true});
+    if (sel on.err) {
+        print.eprintln("loom demo: the terminal refused to start");
         ret 2;
     }
     fin { session.leave(?s); }
 
-    var b: buffer.Buffer;
-    buffer.init(?b, ?a);
-    var last: u32   = 0;
-    var n:    usize = 0;
-    for {
-        val p: res[io.Input, session.Error] = session.poll(?s, 200);
-        if (sel p.err) { ret 3; }
-        val in:   io.Input = p.ok;
-        var i:    usize    = 0;
-        var quit: u1       = 0;
-        for (i < in.nkeys) {
-            last = in.keys[i].code;
-            n    = n + 1;
-            if (last == 'q') { quit = 1; }
-            i = i + 1;
-        }
-        if (quit) { brk; }
-        buffer.reset(?b, in.cols, in.rows, cell.Style{});
-        val t: [5]u8 = "hello";
-        buffer.text(?b, 2, 1, ?t[0], 5, cell.ink(color.GREEN));
-        buffer.frame(?b, buffer.bounds(?b), ?lines.LIGHT, cell.Style{});
-        var num: [32]u8;
-        var k:   usize = 0;
-        var v:   u32   = last;
-        for (k < 8) {
-            val d: u32 = (v >> ((7 - k::u32) * 4)) & 15;
-            if (d < 10) { num[k] = '0' + d::u8; }
-            or          { num[k] = 'a' + (d - 10)::u8; }
-            k = k + 1;
-        }
-        buffer.text(?b, 2, 2, ?num[0], 8, cell.Style{});
-        session.draw(?s, ?b, render.Cursor{});
+    var u: ui.Ui;
+    ui.init(?u, ?a);
+    fin { ui.free(?u); }
+    if (!s.caps.unicode || has_arg(argc, argv, "--ascii")) { u.theme = th.ascii(u.theme); }
+
+    var app: App;
+    setup(?app);
+
+    var wait: i64 = 0;
+    for (!app.quit) {
+        val got: res[io.Input, session.Error] = session.poll(?s, wait);
+        if (sel got.err) { ret 3; }
+
+        ui.begin(?u, got.ok);
+        frame(?u, ?app);
+        val out: io.Output = ui.end(?u);
+
+        val shown: err[session.Error] = session.draw(?s, ui.cells(?u), out.cursor);
+        if (sel shown.err) { ret 3; }
+
+        # a frame that moved state runs again at once, otherwise wait for input or a resize
+        wait = 250;
+        if (out.redraw) { wait = 0; }
     }
+
     ret 0;
 }

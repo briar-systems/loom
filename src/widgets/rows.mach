@@ -92,13 +92,13 @@ pub fun begin_id(u: *ui.Ui, id: u64, count: usize, h: ui.Size) Rows {
     # keys, applied by the first select
     if (r.focused) {
         var page: i64 = r.area.h::i64 - 1;
-        if (page < 1)                     { page = 1; }
-        if (ui.take(u, io.KEY_UP))        { r.step = r.step - 1; }
-        if (ui.take(u, io.KEY_DOWN))      { r.step = r.step + 1; }
-        if (ui.take(u, io.KEY_PAGE_UP))   { r.step = r.step - page; }
-        if (ui.take(u, io.KEY_PAGE_DOWN)) { r.step = r.step + page; }
-        if (ui.take(u, io.KEY_HOME))      { r.jump = 1; }
-        if (ui.take(u, io.KEY_END))       { r.jump = 2; }
+        if (page < 1) { page = 1; }
+        for (ui.take(u, io.KEY_UP)) { r.step = r.step - 1; }
+        for (ui.take(u, io.KEY_DOWN)) { r.step = r.step + 1; }
+        for (ui.take(u, io.KEY_PAGE_UP)) { r.step = r.step - page; }
+        for (ui.take(u, io.KEY_PAGE_DOWN)) { r.step = r.step + page; }
+        if (ui.take(u, io.KEY_HOME)) { r.jump = 1; }
+        if (ui.take(u, io.KEY_END))  { r.jump = 2; }
     }
 
     # the offset held so the last row never leaves blank rows below it

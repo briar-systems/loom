@@ -187,7 +187,7 @@ fun run(u: *ui.Ui, src: *Source, tid: u64, want: u64, target: usize) Walk {
     ret w;
 }
 
-# act on the keys a tree takes itself: right, left and enter
+# act on one of the keys a tree takes itself: right, left and enter
 # ---
 # u:        the ui
 # src:      the source
@@ -195,9 +195,13 @@ fun run(u: *ui.Ui, src: *Source, tid: u64, want: u64, target: usize) Walk {
 # selected: the selected key
 # out:      the response, changed or activated set here
 # ret:      whether the selection moved, so it is revealed
-fun act(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response) bool {
+fun act_one(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response) bool {
     val w: Walk = run(u, src, tid, @selected, NONE);
-    if (w.at == NONE) { ret false; }
+    if (w.at == NONE) {
+        # nothing selected to act on: drop the keys so the caller's loop ends
+        if (!ui.take(u, io.KEY_RIGHT) && !ui.take(u, io.KEY_LEFT)) { ui.take(u, io.KEY_ENTER); }
+        ret false;
+    }
 
     if (ui.take(u, io.KEY_RIGHT)) {
         if (w.node.leaf) { ret false; }
@@ -234,6 +238,28 @@ fun act(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response) bo
     }
 
     ret false;
+}
+
+# act on every right, left and enter this frame, in turn
+# ---
+# u:        the ui
+# src:      the source
+# tid:      the tree's id
+# selected: the selected key
+# out:      the response
+# ret:      whether the selection moved
+fun act(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response) bool {
+    var moved: bool = false;
+    for (pending(u)) {
+        if (act_one(u, src, tid, selected, out)) { moved = true; }
+    }
+
+    ret moved;
+}
+
+# whether a right, left or enter is still untaken
+fun pending(u: *ui.Ui) bool {
+    ret ui.key(u, io.KEY_RIGHT) || ui.key(u, io.KEY_LEFT) || ui.key(u, io.KEY_ENTER);
 }
 
 # a tree view of a source's nodes, with one selected
