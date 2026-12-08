@@ -138,6 +138,7 @@ rec Held {
 # screen: the whole terminal
 # frame:  frames run so far
 # focus:  the id holding the keyboard focus, 0 for none
+# began:  the id holding it when the frame began
 # seen:   the focused id took a stop this frame
 # layer:  the layer drawn in now, 0 for the base
 # top:    the topmost layer the frame before, which keys go to
@@ -163,6 +164,7 @@ pub rec Ui {
     screen: geom.Rect;
     frame:  u64;
     focus:  u64;
+    began:  u64;
     seen:   bool;
     layer:  u64;
     top:    u64;
@@ -250,6 +252,7 @@ pub fun frame_of(area: geom.Rect, axis: Axis, gap: i32) Frame {
 pub fun begin(ui: *Ui, in: io.Input) {
     ui.in     = in;
     ui.out    = io.Output{};
+    ui.began  = ui.focus;
     ui.screen = geom.Rect{x: 0, y: 0, w: geom.max(in.cols, 0), h: geom.max(in.rows, 0)};
 
     val be: err[allo.Error] = buffer.reset(?ui.buf, ui.screen.w, ui.screen.h, th.text(?ui.theme));
@@ -388,6 +391,9 @@ pub fun end(ui: *Ui) io.Output {
 
     # the keys go to a layer that opened, or back down when it closed
     if (ui.opened != ui.top) { ui.out.redraw = true; }
+    # a frame that took input or moved the focus drew what it saw before acting on them: what a
+    # key changed, the focus above all, shows in a frame run at once, never after the host's wait
+    if (ui.in.nkeys != 0 || ui.in.npaste != 0 || ui.focus != ui.began) { ui.out.redraw = true; }
     ui.top = ui.opened;
 
     state.sweep(?ui.store);
