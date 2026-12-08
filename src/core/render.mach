@@ -1,0 +1,414 @@
+# the renderer: a frame's cells in, the VT bytes that draw them out
+#
+# the renderer keeps the cells the terminal shows (the front) and diffs each
+# frame's buffer against them, writing only the cells that changed: a cursor
+# move where the next changed cell is not where the last one left the cursor,
+# an SGR where its style differs from the pen, then the glyph. a frame's bytes
+# are one synchronized update (mode 2026), which a terminal without it
+# ignores. a resize, or invalidate, redraws every cell over a cleared screen.
+#
+# colors degrade to the renderer's depth. on a mono terminal a cell with a
+# background draws in reverse video, so a selection still shows.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+
+use loom.core.buffer;
+use loom.core.cell;
+use loom.core.color;
+use loom.core.geom;
+use allo: std.allocator;
+use std.allocator.page;
+use vec: std.collections.vector;
+
+# where the terminal's cursor shows after a frame
+# ---
+# show: the cursor is visible
+# x:    its column
+# y:    its row
+pub rec Cursor {
+    show: bool;
+    x:    i32;
+    y:    i32;
+}
+
+# what the terminal shows, and the bytes of the last frame
+# ---
+# front:  the cells on the terminal
+# out:    the bytes the last frame wrote
+# depth:  the colors the terminal shows
+# fresh:  the front is unknown, so the next frame redraws every cell
+# shown:  the cursor is visible on the terminal
+# cursor: where the terminal's cursor was left
+# oom:    an allocation was refused, so a frame was dropped
+pub rec Renderer {
+    front:  buffer.Buffer;
+    out:    vec.Vector[u8];
+    depth:  color.Depth;
+    fresh:  bool;
+    shown:  bool;
+    cursor: Cursor;
+    oom:    bool;
+}
+
+# set up a renderer for a terminal of a depth
+# ---
+# r: the renderer
+# a: the allocator
+# d: the terminal's depth
+pub fun init(r: *Renderer, a: *allo.Allocator, d: color.Depth) {
+    buffer.init(?r.front, a);
+    r.out   = vec.init[u8](a);
+    r.depth = d;
+    r.fresh = true;
+    r.shown = true;
+    r.oom   = false;
+}
+
+# release what the renderer keeps
+# ---
+# r:   the renderer
+# ret: the first error the allocator gave, if any
+pub fun free(r: *Renderer) err[allo.Error] {
+    val fe: err[allo.Error] = buffer.free(?r.front);
+    val ve: err[allo.Error] = vec.dnit[u8](?r.out);
+    if (sel fe.err) { ret fe; }
+
+    ret ve;
+}
+
+# forget what the terminal shows, so the next frame redraws every cell
+#
+# for when something else drew on the terminal, as after a resume.
+# ---
+# r: the renderer
+pub fun invalidate(r: *Renderer) {
+    r.fresh = true;
+}
+
+# the bytes the last frame wrote
+# ---
+# r:   the renderer
+# ret: the bytes, count of them
+pub fun bytes(r: *Renderer) *u8 {
+    ret r.out.data;
+}
+
+# how many bytes the last frame wrote
+# ---
+# r:   the renderer
+# ret: the count, 0 when nothing changed
+pub fun count(r: *Renderer) usize {
+    ret r.out.len;
+}
+
+# append one byte
+fun byte(r: *Renderer, b: u8) {
+    val e: res[usize, allo.Error] = vec.push[u8](?r.out, b);
+    if (sel e.err) { r.oom = true; }
+}
+
+# append n bytes
+fun put_n(r: *Renderer, s: *u8, n: usize) {
+    var i: usize = 0;
+    for (i < n) {
+        byte(r, s[i]);
+        i = i + 1;
+    }
+}
+
+# append a nul-terminated string
+fun put(r: *Renderer, s: str) {
+    var i: usize = 0;
+    for (s[i] != 0) {
+        byte(r, s[i]);
+        i = i + 1;
+    }
+}
+
+# append an unsigned integer in decimal
+fun num(r: *Renderer, v: u32) {
+    var digits: [10]u8;
+    var n:      usize = 0;
+    var x:      u32   = v;
+    for {
+        digits[n] = '0' + (x % 10)::u8;
+        n         = n + 1;
+        x         = x / 10;
+        if (x == 0) { brk; }
+    }
+    for (n > 0) {
+        n = n - 1;
+        byte(r, digits[n]);
+    }
+}
+
+# move the cursor to a cell
+fun goto(r: *Renderer, x: i32, y: i32) {
+    put(r, "\x1b[");
+    num(r, (y + 1)::u32);
+    byte(r, ';');
+    num(r, (x + 1)::u32);
+    byte(r, 'H');
+    r.cursor.x = x;
+    r.cursor.y = y;
+}
+
+# one color's SGR parameters, after a separator
+# ---
+# r:    the renderer
+# c:    the color, already degraded
+# base: 30 for a foreground, 40 for a background
+fun sgr_color(r: *Renderer, c: color.Color, base: u32) {
+    if (sel c.ansi) {
+        byte(r, ';');
+        if (c.ansi < 8) { num(r, base + c.ansi::u32); }
+        or              { num(r, base + 60 + c.ansi::u32 - 8); }
+    }
+    or (sel c.index) {
+        byte(r, ';');
+        num(r, base + 8);
+        put(r, ";5;");
+        num(r, c.index::u32);
+    }
+    or (sel c.rgb) {
+        byte(r, ';');
+        num(r, base + 8);
+        put(r, ";2;");
+        num(r, c.rgb.r::u32);
+        byte(r, ';');
+        num(r, c.rgb.g::u32);
+        byte(r, ';');
+        num(r, c.rgb.b::u32);
+    }
+}
+
+# the SGR that sets the pen to a style from a reset
+# ---
+# r: the renderer
+# s: the style
+fun sgr(r: *Renderer, s: cell.Style) {
+    var attrs: u8 = s.attrs;
+    if (sel r.depth.mono && !sel s.bg.none) { attrs = attrs | cell.REVERSE; }
+
+    put(r, "\x1b[0");
+    if ((attrs & cell.BOLD) != 0)      { put(r, ";1"); }
+    if ((attrs & cell.DIM) != 0)       { put(r, ";2"); }
+    if ((attrs & cell.ITALIC) != 0)    { put(r, ";3"); }
+    if ((attrs & cell.UNDERLINE) != 0) { put(r, ";4"); }
+    if ((attrs & cell.REVERSE) != 0)   { put(r, ";7"); }
+    if ((attrs & cell.STRIKE) != 0)    { put(r, ";9"); }
+    sgr_color(r, color.degrade(s.fg, r.depth), 30);
+    sgr_color(r, color.degrade(s.bg, r.depth), 40);
+    byte(r, 'm');
+}
+
+# make the front the size of a frame and unlike every cell it could hold
+# ---
+# r:   the renderer
+# w:   columns
+# h:   rows
+# ret: whether the front is ready
+fun refront(r: *Renderer, w: i32, h: i32) bool {
+    val e: err[allo.Error] = buffer.reset(?r.front, w, h, cell.Style{});
+    if (sel e.err) {
+        r.oom = true;
+        ret false;
+    }
+
+    # a cell no frame writes: no glyph and width 1
+    val n: usize = w::usize * h::usize;
+    var i: usize = 0;
+    for (i < n) {
+        r.front.cells[i].len = 0;
+        i                    = i + 1;
+    }
+
+    ret true;
+}
+
+# diff a frame against the terminal and build the bytes that draw it
+#
+# the bytes are left in the renderer for the caller to write in one go, and
+# are empty when neither a cell nor the cursor changed.
+# ---
+# r:   the renderer
+# b:   the frame
+# cur: where the cursor should show
+pub fun frame(r: *Renderer, b: *buffer.Buffer, cur: Cursor) {
+    vec.clear[u8](?r.out);
+    r.oom = false;
+
+    val redraw: bool = r.fresh || r.front.w != b.w || r.front.h != b.h;
+    if (redraw) {
+        if (!refront(r, b.w, b.h)) { ret; }
+        r.fresh = false;
+    }
+
+    put(r, "\x1b[?2026h");
+    val head: usize = r.out.len;
+    if (redraw) { put(r, "\x1b[0m\x1b[H\x1b[2J"); }
+
+    # the cursor and pen are unknown until the first change sets them
+    var pen:   cell.Style;
+    var inked: bool = false;
+    var cx:    i32  = -1;
+    var cy:    i32  = -1;
+    var y:     i32  = 0;
+    for (y < b.h) {
+        var x: i32 = 0;
+        for (x < b.w) {
+            val c: *cell.Cell = buffer.at(b, x, y);
+            val f: *cell.Cell = buffer.at(?r.front, x, y);
+            if (c.width == 0 || cell.same(c, f)) {
+                x = x + 1;
+                cnt;
+            }
+
+            if (x != cx || y != cy) { goto(r, x, y); }
+            if (!inked || !cell.same_style(pen, c.style)) {
+                sgr(r, c.style);
+                pen   = c.style;
+                inked = true;
+            }
+            if (c.len == 0) { byte(r, ' '); }
+            or              { put_n(r, ?c.glyph[0], c.len::usize); }
+
+            @f = @c;
+            var step: i32 = 1;
+            if (c.width == 2) {
+                val t: *cell.Cell = buffer.at(?r.front, x + 1, y);
+                if (t != nil) { @t = @buffer.at(b, x + 1, y); }
+                step = 2;
+            }
+            x          = x + step;
+            cx         = x;
+            cy         = y;
+            r.cursor.x = cx;
+            r.cursor.y = cy;
+        }
+        y = y + 1;
+    }
+
+    if (inked) { put(r, "\x1b[0m"); }
+
+    var moved: bool = inked;
+    if (cur.show) {
+        if (moved || cur.x != r.cursor.x || cur.y != r.cursor.y) {
+            goto(r, cur.x, cur.y);
+            moved = true;
+        }
+        if (!r.shown) {
+            put(r, "\x1b[?25h");
+            r.shown = true;
+            moved   = true;
+        }
+    }
+    or (r.shown) {
+        put(r, "\x1b[?25l");
+        r.shown = false;
+        moved   = true;
+    }
+
+    # nothing changed: write nothing
+    if (!moved && !redraw && r.out.len == head) {
+        vec.clear[u8](?r.out);
+        ret;
+    }
+
+    put(r, "\x1b[?2026l");
+}
+
+# whether the last frame's bytes hold a string
+#[testing]
+fun holds(r: *Renderer, s: str) bool {
+    var n: usize = 0;
+    for (s[n] != 0) { n = n + 1; }
+    if (n > r.out.len) { ret false; }
+
+    var i: usize = 0;
+    for (i + n <= r.out.len) {
+        var j: usize = 0;
+        for (j < n && r.out.data[i + j] == s[j]) { j = j + 1; }
+        if (j == n) { ret true; }
+        i = i + 1;
+    }
+
+    ret false;
+}
+
+test frame__writes_only_what_changed {
+    var a:    allo.Allocator;
+    val made: err[allo.Error] = page.make(?a);
+    if (sel made.err) { ret 1; }
+
+    var b: buffer.Buffer;
+    buffer.init(?b, ?a);
+    buffer.reset(?b, 8, 2, cell.Style{});
+    val hi: [2]u8 = "hi";
+    buffer.text(?b, 0, 0, ?hi[0], 2, cell.Style{});
+
+    var r: Renderer;
+    init(?r, ?a, color.Depth.ansi{});
+    val hidden: Cursor = Cursor{show: false, x: 0, y: 0};
+
+    # the first frame clears and draws everything
+    frame(?r, ?b, hidden);
+    if (!holds(?r, "\x1b[2J") || !holds(?r, "hi")) { ret 2; }
+
+    # an unchanged frame writes nothing
+    frame(?r, ?b, hidden);
+    if (count(?r) != 0) { ret 3; }
+
+    # one changed cell is one move, one pen and one glyph
+    buffer.put(?b, 5, 1, 'x', cell.ink(color.RED));
+    frame(?r, ?b, hidden);
+    if (!holds(?r, "\x1b[2;6H\x1b[0;31mx\x1b[0m")) { ret 4; }
+    if (holds(?r, "hi") || holds(?r, "\x1b[2J"))   { ret 5; }
+
+    # a run of changes shares its moves and pens
+    val ab: [2]u8 = "ab";
+    buffer.text(?b, 2, 0, ?ab[0], 2, cell.Style{});
+    frame(?r, ?b, hidden);
+    if (!holds(?r, "\x1b[1;3H\x1b[0mab\x1b[0m")) { ret 6; }
+
+    # the cursor shows where asked
+    frame(?r, ?b, Cursor{show: true, x: 1, y: 1});
+    if (!holds(?r, "\x1b[2;2H\x1b[?25h")) { ret 7; }
+
+    # a resize redraws every cell
+    buffer.reset(?b, 4, 1, cell.Style{});
+    frame(?r, ?b, Cursor{show: true, x: 1, y: 1});
+    if (!holds(?r, "\x1b[2J") || !holds(?r, "    ")) { ret 8; }
+
+    free(?r);
+    buffer.free(?b);
+}
+
+test sgr__depths_and_mono_reverse {
+    var a:    allo.Allocator;
+    val made: err[allo.Error] = page.make(?a);
+    if (sel made.err) { ret 1; }
+
+    var r: Renderer;
+    init(?r, ?a, color.Depth.truecolor{});
+    sgr(?r, cell.style(color.hex(0x102030), color.index(200), cell.BOLD));
+    if (!holds(?r, "\x1b[0;1;38;2;16;32;48;48;5;200m")) { ret 2; }
+
+    vec.clear[u8](?r.out);
+    r.depth = color.Depth.ansi{};
+    sgr(?r, cell.style(color.BRIGHT_RED, color.BLUE, 0));
+    if (!holds(?r, "\x1b[0;91;44m")) { ret 3; }
+
+    vec.clear[u8](?r.out);
+    r.depth = color.Depth.mono{};
+    sgr(?r, cell.style(color.BRIGHT_RED, color.BLUE, 0));
+    if (!holds(?r, "\x1b[0;7m")) { ret 4; }
+
+    free(?r);
+}

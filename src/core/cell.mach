@@ -1,0 +1,116 @@
+# cells: what one position of the terminal grid holds
+#
+# a cell holds one grapheme cluster as utf-8 (a base character and the marks
+# combining with it), how many columns it takes, and its style. a wide
+# character takes its own cell and the one after it, which holds no glyph and
+# a width of 0, so a renderer skips it and a writer over either half clears
+# the other.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.size.usize;
+
+use loom.core.color;
+
+# attribute bits, for Style.attrs
+pub val BOLD:      u8 = 1;
+pub val DIM:       u8 = 2;
+pub val ITALIC:    u8 = 4;
+pub val UNDERLINE: u8 = 8;
+pub val REVERSE:   u8 = 16;
+pub val STRIKE:    u8 = 32;
+
+pub val GLYPH: usize = 16; # bytes of utf-8 a cell's cluster holds, the marks past it dropped
+
+# how a cell is drawn
+# ---
+# fg:    the foreground
+# bg:    the background
+# attrs: attribute bits, BOLD and the rest
+pub rec Style {
+    fg:    color.Color;
+    bg:    color.Color;
+    attrs: u8;
+}
+
+# one position of the grid
+# ---
+# glyph: the cluster's utf-8, len bytes of it
+# len:   how many bytes of glyph hold it, 0 for the second half of a wide character
+# width: columns it takes: 1, 2 for a wide character, 0 for a wide character's second half
+# style: how it is drawn
+pub rec Cell {
+    glyph: [GLYPH]u8;
+    len:   u8;
+    width: u8;
+    style: Style;
+}
+
+# a style of a foreground, a background and attributes
+# ---
+# fg:    the foreground
+# bg:    the background
+# attrs: attribute bits
+# ret:   the style
+pub fun style(fg: color.Color, bg: color.Color, attrs: u8) Style {
+    ret Style{fg: fg, bg: bg, attrs: attrs};
+}
+
+# a style that only sets the foreground
+# ---
+# fg:  the foreground
+# ret: the style
+pub fun ink(fg: color.Color) Style {
+    ret Style{fg: fg, bg: color.Color.none{}, attrs: 0};
+}
+
+# a style with more attribute bits set
+# ---
+# s:     the style
+# attrs: the bits to add
+# ret:   the style with them
+pub fun with(s: Style, attrs: u8) Style {
+    var t: Style = s;
+    t.attrs = t.attrs | attrs;
+
+    ret t;
+}
+
+# whether two styles draw the same
+# ---
+# a:   one style
+# b:   the other
+# ret: same colors and attributes
+pub fun same_style(a: Style, b: Style) bool {
+    ret a.attrs == b.attrs && color.same(a.fg, b.fg) && color.same(a.bg, b.bg);
+}
+
+# a space in a style
+# ---
+# s:   the style
+# ret: the cell
+pub fun blank(s: Style) Cell {
+    var c: Cell;
+    c.glyph[0] = ' ';
+    c.len      = 1;
+    c.width    = 1;
+    c.style    = s;
+
+    ret c;
+}
+
+# whether two cells draw the same
+# ---
+# a:   one cell
+# b:   the other
+# ret: the same glyph, width and style
+pub fun same(a: *Cell, b: *Cell) bool {
+    if (a.len != b.len || a.width != b.width) { ret false; }
+    var i: usize = 0;
+    for (i < a.len::usize) {
+        if (a.glyph[i] != b.glyph[i]) { ret false; }
+        i = i + 1;
+    }
+
+    ret same_style(a.style, b.style);
+}

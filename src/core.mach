@@ -3,3 +3,7 @@
 fwd loom.core.geom;
 fwd loom.core.color;
 fwd loom.core.width;
+fwd loom.core.cell;
+fwd loom.core.lines;
+fwd loom.core.buffer;
+fwd loom.core.render;

@@ -1,0 +1,410 @@
+# the cell buffer: a grid of cells a frame draws into
+#
+# every write lands inside the clip, which starts as the whole buffer, and a
+# write over half of a wide character clears its other half. text is utf-8:
+# each character takes the cells its display width says, a combining mark
+# joins the cell before it, a tab draws as a space, other controls draw
+# nothing, and a malformed byte draws as U+FFFD.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+
+use loom.core.cell;
+use loom.core.geom;
+use loom.core.lines;
+use loom.core.width;
+use allo: std.allocator;
+use std.allocator.page;
+use std.text.utf8;
+
+# a grid of cells
+# ---
+# a:     the allocator the cells come from
+# cells: w * h cells, row by row
+# w:     columns
+# h:     rows
+# cap:   cells allocated
+# clip:  the rect writes land in
+pub rec Buffer {
+    a:     *allo.Allocator;
+    cells: *cell.Cell;
+    w:     i32;
+    h:     i32;
+    cap:   usize;
+    clip:  geom.Rect;
+}
+
+# set up an empty buffer
+# ---
+# b: the buffer
+# a: the allocator its cells come from
+pub fun init(b: *Buffer, a: *allo.Allocator) {
+    b.a     = a;
+    b.cells = nil;
+    b.w     = 0;
+    b.h     = 0;
+    b.cap   = 0;
+    b.clip  = geom.Rect{};
+}
+
+# release the cells
+# ---
+# b:   the buffer
+# ret: the allocator's error, if any
+pub fun free(b: *Buffer) err[allo.Error] {
+    var e: err[allo.Error] = err[allo.Error].ok{};
+    if (b.cells != nil) { e = allo.deallocate[cell.Cell](b.a, b.cells, b.cap); }
+    b.cells = nil;
+    b.cap   = 0;
+    b.w     = 0;
+    b.h     = 0;
+
+    ret e;
+}
+
+# size the buffer to w by h and fill it with blanks in a style
+# ---
+# b:   the buffer
+# w:   columns, negative taken as 0
+# h:   rows, negative taken as 0
+# s:   the style of the blanks
+# ret: the allocator's error, the buffer left empty, if any
+pub fun reset(b: *Buffer, w: i32, h: i32, s: cell.Style) err[allo.Error] {
+    val cw:   i32   = geom.max(w, 0);
+    val ch:   i32   = geom.max(h, 0);
+    val need: usize = cw::usize * ch::usize;
+    if (need > b.cap) {
+        val fe: err[allo.Error] = free(b);
+        if (sel fe.err) { ret fe; }
+        val got: res[*cell.Cell, allo.Error] = allo.allocate[cell.Cell](b.a, need);
+        if (sel got.err) { ret err[allo.Error].err{got.err}; }
+        b.cells = got.ok;
+        b.cap   = need;
+    }
+
+    b.w    = cw;
+    b.h    = ch;
+    b.clip = geom.Rect{x: 0, y: 0, w: cw, h: ch};
+    clear(b, s);
+
+    ret err[allo.Error].ok{};
+}
+
+# fill the whole buffer with blanks in a style, ignoring the clip
+# ---
+# b: the buffer
+# s: the style
+pub fun clear(b: *Buffer, s: cell.Style) {
+    val c: cell.Cell = cell.blank(s);
+    val n: usize     = b.w::usize * b.h::usize;
+    var i: usize     = 0;
+    for (i < n) {
+        b.cells[i] = c;
+        i          = i + 1;
+    }
+}
+
+# the cell at a position
+# ---
+# b:   the buffer
+# x:   the column
+# y:   the row
+# ret: the cell, or nil outside the buffer
+pub fun at(b: *Buffer, x: i32, y: i32) *cell.Cell {
+    if (x < 0 || y < 0 || x >= b.w || y >= b.h) { ret nil; }
+
+    ret ?b.cells[y::usize * b.w::usize + x::usize];
+}
+
+# the whole buffer as a rect
+# ---
+# b:   the buffer
+# ret: its rect at 0, 0
+pub fun bounds(b: *Buffer) geom.Rect {
+    ret geom.Rect{x: 0, y: 0, w: b.w, h: b.h};
+}
+
+# narrow the clip to its overlap with a rect
+# ---
+# b:   the buffer
+# r:   the rect
+# ret: the clip it replaced, for set_clip to restore
+pub fun push_clip(b: *Buffer, r: geom.Rect) geom.Rect {
+    val old: geom.Rect = b.clip;
+    b.clip = geom.intersect(b.clip, r);
+
+    ret old;
+}
+
+# set the clip, cut to the buffer
+# ---
+# b: the buffer
+# r: the clip
+pub fun set_clip(b: *Buffer, r: geom.Rect) {
+    b.clip = geom.intersect(bounds(b), r);
+}
+
+# whether a position is inside the clip
+fun visible(b: *Buffer, x: i32, y: i32) bool {
+    ret geom.contains(b.clip, x, y);
+}
+
+# blank the half of a wide character a write is about to break
+# ---
+# b: the buffer
+# x: the column written
+# y: the row
+fun unpair(b: *Buffer, x: i32, y: i32) {
+    val c: *cell.Cell = at(b, x, y);
+    if (c == nil) { ret; }
+
+    if (c.width == 0) {
+        val head: *cell.Cell = at(b, x - 1, y);
+        if (head != nil) { @head = cell.blank(head.style); }
+    }
+    or (c.width == 2) {
+        val tail: *cell.Cell = at(b, x + 1, y);
+        if (tail != nil) { @tail = cell.blank(tail.style); }
+    }
+}
+
+# write one code point at a position in a style
+#
+# a wide character needs both its cells inside the clip, and draws as a
+# space in its visible half when it has only one.
+# ---
+# b:   the buffer
+# x:   the column
+# y:   the row
+# cp:  the code point, of width 1 or 2
+# s:   the style
+# ret: the columns it advances, its display width
+pub fun put(b: *Buffer, x: i32, y: i32, cp: u32, s: cell.Style) i32 {
+    val wd: u8 = width.of(cp);
+    if (wd == 0) { ret 0; }
+
+    if (wd == 2 && !(visible(b, x, y) && visible(b, x + 1, y))) {
+        put(b, x, y, ' ', s);
+        put(b, x + 1, y, ' ', s);
+        ret 2;
+    }
+    if (!visible(b, x, y)) { ret wd::i32; }
+
+    unpair(b, x, y);
+    if (wd == 2) { unpair(b, x + 1, y); }
+
+    val c: *cell.Cell = at(b, x, y);
+    c.len   = utf8.encode(cp, ?c.glyph[0], cell.GLYPH)::u8;
+    c.width = wd;
+    c.style = s;
+
+    if (wd == 2) {
+        val t: *cell.Cell = at(b, x + 1, y);
+        t.len   = 0;
+        t.width = 0;
+        t.style = s;
+    }
+
+    ret wd::i32;
+}
+
+# join a combining mark to the cell at a position
+# ---
+# b:  the buffer
+# x:  the column of the cell it joins
+# y:  the row
+# cp: the mark
+fun join(b: *Buffer, x: i32, y: i32, cp: u32) {
+    if (!visible(b, x, y)) { ret; }
+    val c: *cell.Cell = at(b, x, y);
+    if (c.len == 0) { ret; }
+
+    var bytes: [4]u8;
+    val n:     usize = utf8.encode(cp, ?bytes[0], 4);
+    if (c.len::usize + n > cell.GLYPH) { ret; }
+    var i: usize = 0;
+    for (i < n) {
+        c.glyph[c.len::usize + i] = bytes[i];
+        i                         = i + 1;
+    }
+    c.len = c.len + n::u8;
+}
+
+# write n bytes of utf-8 text from a position, stopping at a column
+# ---
+# b:   the buffer
+# x:   the first column
+# y:   the row
+# s:   the text
+# n:   how many bytes
+# st:  the style
+# end: the column it stops before, a character that would cross it left out
+# ret: the column after the last character written
+pub fun text_to(b: *Buffer, x: i32, y: i32, s: *u8, n: usize, st: cell.Style, end: i32) i32 {
+    var cx:   i32   = x;
+    var last: i32   = x - 1;
+    var i:    usize = 0;
+    for (i < n) {
+        var cp:   utf8.Codepoint = 0;
+        var took: usize          = utf8.decode(?s[i], n - i, ?cp);
+        if (took == 0) {
+            took = 1;
+            cp   = utf8.REPLACEMENT;
+        }
+        i = i + took;
+
+        if (cp == '\t')           { cp = ' '; }
+        if (width.is_control(cp)) { cnt; }
+
+        val wd: i32 = width.of(cp)::i32;
+        if (wd == 0) {
+            if (last >= x) { join(b, last, y, cp); }
+            cnt;
+        }
+        if (cx + wd > end) { brk; }
+
+        put(b, cx, y, cp, st);
+        last = cx;
+        cx   = cx + wd;
+    }
+
+    ret cx;
+}
+
+# write n bytes of utf-8 text from a position to the edge of the clip
+# ---
+# b:   the buffer
+# x:   the first column
+# y:   the row
+# s:   the text
+# n:   how many bytes
+# st:  the style
+# ret: the column after the last character written
+pub fun text(b: *Buffer, x: i32, y: i32, s: *u8, n: usize, st: cell.Style) i32 {
+    ret text_to(b, x, y, s, n, st, b.clip.x + b.clip.w);
+}
+
+# fill a rect with one code point in a style
+# ---
+# b:  the buffer
+# r:  the rect
+# cp: the code point, of width 1
+# s:  the style
+pub fun fill(b: *Buffer, r: geom.Rect, cp: u32, s: cell.Style) {
+    val v: geom.Rect = geom.intersect(r, b.clip);
+    var y: i32       = v.y;
+    for (y < v.y + v.h) {
+        var x: i32 = v.x;
+        for (x < v.x + v.w) {
+            put(b, x, y, cp, s);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+}
+
+# restyle the cells of a rect, keeping their glyphs
+# ---
+# b: the buffer
+# r: the rect
+# s: the style
+pub fun paint(b: *Buffer, r: geom.Rect, s: cell.Style) {
+    val v: geom.Rect = geom.intersect(r, b.clip);
+    var y: i32       = v.y;
+    for (y < v.y + v.h) {
+        var x: i32 = v.x;
+        for (x < v.x + v.w) {
+            at(b, x, y).style = s;
+            x                 = x + 1;
+        }
+        y = y + 1;
+    }
+}
+
+# a horizontal run of one code point
+# ---
+# b:  the buffer
+# x:  the first column
+# y:  the row
+# w:  columns
+# cp: the code point
+# s:  the style
+pub fun hline(b: *Buffer, x: i32, y: i32, w: i32, cp: u32, s: cell.Style) {
+    fill(b, geom.Rect{x: x, y: y, w: w, h: 1}, cp, s);
+}
+
+# a vertical run of one code point
+# ---
+# b:  the buffer
+# x:  the column
+# y:  the first row
+# h:  rows
+# cp: the code point
+# s:  the style
+pub fun vline(b: *Buffer, x: i32, y: i32, h: i32, cp: u32, s: cell.Style) {
+    fill(b, geom.Rect{x: x, y: y, w: 1, h: h}, cp, s);
+}
+
+# a box drawn along a rect's edge
+# ---
+# b:  the buffer
+# r:  the rect, at least 2 by 2 for corners to show
+# ls: the line set
+# s:  the style
+pub fun frame(b: *Buffer, r: geom.Rect, ls: *lines.Lines, s: cell.Style) {
+    if (r.w < 2 || r.h < 2) { ret; }
+
+    val x1: i32 = r.x + r.w - 1;
+    val y1: i32 = r.y + r.h - 1;
+    hline(b, r.x + 1, r.y, r.w - 2, ls.h, s);
+    hline(b, r.x + 1, y1, r.w - 2, ls.h, s);
+    vline(b, r.x, r.y + 1, r.h - 2, ls.v, s);
+    vline(b, x1, r.y + 1, r.h - 2, ls.v, s);
+    put(b, r.x, r.y, ls.tl, s);
+    put(b, x1, r.y, ls.tr, s);
+    put(b, r.x, y1, ls.bl, s);
+    put(b, x1, y1, ls.br, s);
+}
+
+# a buffer of w by h on a page allocator
+#[testing]
+fun made(b: *Buffer, a: *allo.Allocator, w: i32, h: i32) bool {
+    val pe: err[allo.Error] = page.make(a);
+    if (sel pe.err) { ret false; }
+    init(b, a);
+    val re: err[allo.Error] = reset(b, w, h, cell.Style{});
+
+    ret sel re.ok;
+}
+
+test text__wide_marks_and_the_clip {
+    var a: allo.Allocator;
+    var b: Buffer;
+    if (!made(?b, ?a, 10, 2)) { ret 1; }
+
+    # a, 中 over two cells, e with a combining acute
+    val s:   [7]u8 = "a\xE4\xB8\xADe\xCC\x81";
+    val end: i32   = text(?b, 0, 0, ?s[0], 7, cell.Style{});
+    if (end != 4)                { ret 2; }
+    if (at(?b, 1, 0).width != 2) { ret 3; }
+    if (at(?b, 2, 0).width != 0) { ret 4; }
+    if (at(?b, 3, 0).len != 3)   { ret 5; }
+
+    # half of the wide character overwritten blanks the other half
+    put(?b, 2, 0, 'x', cell.Style{});
+    if (at(?b, 1, 0).glyph[0] != ' ' || at(?b, 1, 0).width != 1) { ret 6; }
+
+    # a wide character that the clip would cut draws as spaces
+    set_clip(?b, geom.rect(0, 1, 5, 1));
+    val wide: [3]u8 = "\xE4\xB8\xAD";
+    put(?b, 4, 1, 0x4E2D, cell.Style{});
+    if (at(?b, 4, 1).glyph[0] != ' ' || at(?b, 5, 1).glyph[0] != ' ') { ret 7; }
+    val stop: i32 = text(?b, 4, 1, ?wide[0], 3, cell.Style{});
+    if (stop != 4) { ret 8; }
+
+    free(?b);
+}
