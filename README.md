@@ -1,0 +1,141 @@
+# loom
+
+A small, composable immediate-mode terminal UI toolkit written in [Mach](https://machlang.org).
+
+loom takes key presses and hands back terminal cells. It is the sibling of
+[blit](https://github.com/briar-systems/blit): the same immediate-mode idiom,
+the same `Response`, the same begin and end pairs and the same state store,
+but its frame is a grid of cells that a session draws to the terminal in one
+write. The look follows the terminal's own palette, degrades from truecolor to
+256 colors, 16 colors and plain attributes by what the terminal reports, and
+draws boxes in Unicode lines or, where those do not show, in ASCII.
+
+```mach
+use core: loom.core;
+use w: loom.widgets;
+use tree: loom.widgets.tree;
+
+var s:  core.Session;
+val on: err[core.session.Error] = core.enter(?s, ?a, core.Options{paste: true});
+if (sel on.err) { ret 2; }
+fin { core.leave(?s); }
+
+var u: core.Ui;
+core.init(?u, ?a);
+fin { core.free(?u); }
+
+for (!done) {
+    val got: res[core.Input, core.session.Error] = core.poll(?s, 250);
+    if (sel got.err) { ret 1; }
+    core.begin(?u, got.ok);
+
+    core.layout.height(?u, core.layout.frac(0.8));
+    val p: w.Panel = w.begin_panel(?u, "sections");
+    tree.view(?u, "tree", ?src, ?selected, core.layout.fill());
+    w.end_panel(?u, p);
+
+    w.field(?u, "name", ?name, "a name", nil);
+    w.bar(?u, "mach project set project.id app");
+
+    val answer: w.Answer = w.confirm(?u, "quit", "quit", "quit now?", ?asking);
+    if (sel answer.yes) { done = true; }
+    if (core.ui.take(?u, 'q')) { asking = true; }
+
+    val out: core.Output = core.end(?u);
+    core.draw(?s, core.cells(?u), out.cursor);
+}
+```
+
+
+## Features
+
+- **Session:** raw mode, the alternate screen, a hidden cursor and optional
+  bracketed paste, entered and left as a pair and always restored. `supported`
+  says why a terminal UI cannot run: no terminal, `TERM=dumb`, a console that
+  refuses VT sequences, or a target with no terminal at all, where the library
+  still builds.
+- **Input:** UTF-8, CSI and SS3 keys (arrows, home and end, page keys, insert
+  and delete, function keys, all with modifiers), control letters, a lone
+  escape told from an escape sequence by a short timeout, and bracketed paste.
+  A resize shows as the next frame's size.
+- **Rendering:** front and back cell buffers, a diff that writes only the cells
+  that changed, one write a frame inside synchronized output, and colors in
+  truecolor, 256 colors or 16, degraded to what the terminal reports.
+- **Display width:** East Asian wide characters take two cells and combining
+  marks none, from a table generated from the Unicode data files.
+- **Layout:** rows, columns, insets and splits in cells, by fixed size, share or
+  fill.
+- **Widgets:** labels, hints, status and key-help bars, panels, scrolling rows,
+  a tree over the caller's data, a table with a selected row, a text field
+  with readline keys and tab completion, a popup picker narrowed by typing, a
+  yes or no dialog, modals, and a scrollable text view with a per-line tint for
+  diffs.
+
+
+## Design
+
+loom has two layers like blit. `loom.core` is the base: geometry, color, cell
+buffers, the renderer, the input decoder, the session, ids, per-widget state,
+the theme, the ui and layout. `loom.widgets` is one module per widget, each
+built on `loom.core` alone, so a widget you write sits beside the built-in
+ones as an equal.
+
+The ui owns no terminal. A frame runs `core.begin` with the input, then the
+widgets, then `core.end`, and leaves its cells in `core.cells(u)`. The session
+is one host for those cells: it reads and decodes the terminal's input, draws
+the cells through its renderer and restores the terminal on `leave`. A test
+or another host can run frames with no terminal at all.
+
+The keyboard has one focus, moved through the widgets that claim it with tab
+and shift-tab. A modal opens a layer that holds the keys while it is open and
+hands the focus back when it closes. Values stay with the caller, and anything
+a widget remembers between frames, a caret, a scroll offset, which tree nodes
+are open, lives in the state store under its id.
+
+
+## Using loom
+
+Add it to a mach project:
+
+```sh
+mach dep add . loom --git https://github.com/briar-systems/loom
+```
+
+The static library builds for Linux, macOS and Windows, and for targets with
+no terminal (freestanding, UEFI, WASI), where `supported` reports that there
+is no backend.
+
+
+## The demo
+
+`src/bin/demo.mach` mocks an interactive manifest editor and uses every
+widget: a tree of sections, a table of settings, editing by text field with
+completion, picker or toggle, a reset confirmation, a diff of the edits and a
+status line with the equivalent command line.
+
+```sh
+mach dep pull .
+mach build . -a demo
+./out/linux-x86_64/debug/bin/demo           # --ascii draws with ascii lines
+```
+
+
+## The width table
+
+`src/core/width/table.mach` is generated by `tools/width.py` from two files of
+the Unicode Character Database, which are read from a local directory and
+never fetched at build time. To move to a new Unicode version:
+
+```sh
+mkdir ucd
+curl -o ucd/UnicodeData.txt https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt
+curl -o ucd/EastAsianWidth.txt https://www.unicode.org/Public/16.0.0/ucd/EastAsianWidth.txt
+python3 tools/width.py ucd > src/core/width/table.mach
+```
+
+Commit the regenerated table with the version it came from.
+
+
+## License
+
+MIT. See [LICENSE](LICENSE).

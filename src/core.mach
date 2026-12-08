@@ -1,4 +1,9 @@
 # the core: geometry, color, width, cells, rendering, input, the session and the ui
+#
+# every widget is built from these and nothing else, so a widget written
+# outside loom is a peer of the built-in ones. the names a frame loop needs
+# are forwarded here too, so `use core: loom.core;` reaches core.begin,
+# core.end, core.Ui and the session's enter, poll, draw and leave.
 
 fwd loom.core.geom;
 fwd loom.core.color;
@@ -15,3 +20,28 @@ fwd loom.core.state;
 fwd loom.core.theme;
 fwd loom.core.ui;
 fwd loom.core.layout;
+
+fwd loom.core.geom.Rect;
+fwd loom.core.geom.Edges;
+fwd loom.core.color.Color;
+fwd loom.core.cell.Style;
+fwd loom.core.io.Key;
+fwd loom.core.io.Input;
+fwd loom.core.io.Output;
+fwd loom.core.theme.Theme;
+fwd loom.core.session.Session;
+fwd loom.core.session.Options;
+fwd loom.core.session.enter;
+fwd loom.core.session.leave;
+fwd loom.core.session.poll;
+fwd loom.core.session.draw;
+fwd loom.core.session.supported;
+fwd loom.core.ui.Ui;
+fwd loom.core.ui.Response;
+fwd loom.core.ui.Size;
+fwd loom.core.ui.init;
+fwd loom.core.ui.free;
+fwd loom.core.ui.begin;
+fwd loom.core.ui.end;
+fwd loom.core.ui.cells;
+fwd loom.core.ui.interact;

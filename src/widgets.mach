@@ -1,13 +1,31 @@
-# the widgets, each a function of the ui, drawn into its cells
+# the widgets, one module each, built on loom.core alone
+#
+# the basic widgets and containers are forwarded here by name, so
+# `use w: loom.widgets;` reaches w.label, w.field, w.begin_panel and the
+# rest. the larger components are modules of their own, imported as
+# `use tree: loom.widgets.tree;`.
 
 fwd loom.widgets.paint;
-fwd loom.widgets.label;
-fwd loom.widgets.panel;
+
+fwd loom.widgets.label.label;
+fwd loom.widgets.label.label_styled;
+fwd loom.widgets.label.hint;
+fwd loom.widgets.label.bar;
+fwd loom.widgets.label.keys;
+fwd loom.widgets.label.Hint;
+fwd loom.widgets.panel.Panel;
+fwd loom.widgets.panel.begin_panel;
+fwd loom.widgets.panel.end_panel;
+fwd loom.widgets.field.field;
+fwd loom.widgets.field.Text;
+fwd loom.widgets.field.text;
+fwd loom.widgets.field.Complete;
+fwd loom.widgets.confirm.confirm;
+fwd loom.widgets.confirm.Answer;
+fwd loom.widgets.picker.picker;
+
 fwd loom.widgets.rows;
 fwd loom.widgets.tree;
 fwd loom.widgets.table;
 fwd loom.widgets.modal;
-fwd loom.widgets.confirm;
-fwd loom.widgets.field;
-fwd loom.widgets.picker;
 fwd loom.widgets.view;
