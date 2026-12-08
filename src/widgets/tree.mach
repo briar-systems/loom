@@ -9,7 +9,9 @@
 #
 # up and down move the selection, right opens a group or steps into it, left
 # closes it or steps out to its parent, and enter opens or closes a group and
-# activates a leaf.
+# activates a leaf. right on a leaf and left on a closed node at the top have
+# nothing to do in the tree and are left untaken, so a host moves between its
+# panes on them as a file browser does.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -194,8 +196,9 @@ fun run(u: *ui.Ui, src: *Source, tid: u64, want: u64, target: usize) Walk {
 # tid:      the tree's id
 # selected: the selected key
 # out:      the response, changed or activated set here
-# ret:      whether the selection moved, so it is revealed
-fun act_one(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response) bool {
+# ret:      whether the selection moved, so it is revealed; declined set when the key left
+#           for the host was the one acted on
+fun act_one(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response, declined: *bool) bool {
     val w: Walk = run(u, src, tid, @selected, NONE);
     if (w.at == NONE) {
         # nothing selected to act on: drop the keys so the caller's loop ends
@@ -203,8 +206,11 @@ fun act_one(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response
         ret false;
     }
 
+    if (ui.key(u, io.KEY_RIGHT) && w.node.leaf) {
+        @declined = true;
+        ret false;
+    }
     if (ui.take(u, io.KEY_RIGHT)) {
-        if (w.node.leaf) { ret false; }
         if (!w.open) {
             set_open(u, tid, w.node.key, true);
             ret false;
@@ -217,12 +223,15 @@ fun act_one(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response
         ret true;
     }
 
+    if (ui.key(u, io.KEY_LEFT) && !w.open && w.parent == 0) {
+        @declined = true;
+        ret false;
+    }
     if (ui.take(u, io.KEY_LEFT)) {
         if (w.open) {
             set_open(u, tid, w.node.key, false);
             ret false;
         }
-        if (w.parent == 0) { ret false; }
 
         @selected   = w.parent;
         out.changed = true;
@@ -240,7 +249,7 @@ fun act_one(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response
     ret false;
 }
 
-# act on every right, left and enter this frame, in turn
+# act on every right, left and enter this frame, in turn, until one is left for the host
 # ---
 # u:        the ui
 # src:      the source
@@ -249,9 +258,10 @@ fun act_one(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response
 # out:      the response
 # ret:      whether the selection moved
 fun act(u: *ui.Ui, src: *Source, tid: u64, selected: *u64, out: *ui.Response) bool {
-    var moved: bool = false;
-    for (pending(u)) {
-        if (act_one(u, src, tid, selected, out)) { moved = true; }
+    var moved:    bool = false;
+    var declined: bool = false;
+    for (!declined && pending(u)) {
+        if (act_one(u, src, tid, selected, out, ?declined)) { moved = true; }
     }
 
     ret moved;
@@ -371,6 +381,37 @@ test tree__keys_open_close_and_move {
     if (chosen != 1) { ret 8; }
     frame(?u, io.KEY_LEFT, ?chosen);
     if (is_open(?u, opened.id, 1)) { ret 9; }
+
+    ui.free(?u);
+}
+
+# one frame of the test tree pressing one key, reporting whether the key was left untaken
+#[testing]
+fun left_for_host(u: *ui.Ui, code: u32, chosen: *u64) bool {
+    var src: Source = Source{self: nil, count: kids, child: kid};
+    var ks:  [1]io.Key;
+    ks[0] = paint.press(code);
+    ui.begin(u, paint.keys(?ks[0], 1));
+    view(u, "t", ?src, chosen, layout.cells(6));
+    val left: bool = ui.key(u, code);
+    ui.end(u);
+
+    ret left;
+}
+
+test tree__right_on_a_leaf_and_left_at_the_top_are_left_for_the_host {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var chosen: u64 = 2;
+    frame(?u, 0, ?chosen);
+    if (!left_for_host(?u, io.KEY_RIGHT, ?chosen)) { ret 2; }
+    chosen = 1;
+    frame(?u, 0, ?chosen);
+    if (!left_for_host(?u, io.KEY_LEFT, ?chosen)) { ret 3; }
+    if (left_for_host(?u, io.KEY_RIGHT, ?chosen)) { ret 4; }
+    if (!is_open(?u, ui.id(?u, "t"), 1))          { ret 5; }
 
     ui.free(?u);
 }
