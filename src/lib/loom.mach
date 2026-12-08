@@ -3,6 +3,7 @@
 # loom.core holds the base definitions every widget is built from, and
 # loom.widgets the widgets, one module each.
 
+#[testing]
 use std.runtime;
 use std.types.string.str;
 
