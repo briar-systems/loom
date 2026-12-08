@@ -1,0 +1,313 @@
+# layout: where the next widget goes
+#
+# the ui keeps a stack of frames. a widget asks next for a rect of a size per
+# axis and the top frame places it and moves its pen. a size is cells, fill
+# to take the rest or frac for a share of the frame. fill is greedy, so in a
+# row it belongs last, and shares split a frame in proportion. row and column
+# open a frame inside the current one over the space left, inset opens a
+# column inside padding, and end closes either and advances the parent by
+# what its items used. put pins the next rect, and size, width and height
+# override the next widget's own sizes. everything is in cells.
+
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.result.res;
+use std.types.size.usize;
+
+use loom.core.geom;
+use loom.core.io;
+use loom.core.ui;
+use allo: std.allocator;
+use vec:  std.collections.vector;
+
+fwd loom.core.ui.Size;
+fwd loom.core.ui.Axis;
+fwd loom.core.ui.Frame;
+
+# a fixed size
+# ---
+# n:   cells
+# ret: the size
+pub fun cells(n: i32) ui.Size {
+    ret ui.Size.cells{n};
+}
+
+# the rest of the frame
+# ---
+# ret: the size
+pub fun fill() ui.Size {
+    ret ui.Size.fill{0};
+}
+
+# the rest of the frame, needing at least least cells
+# ---
+# least: the least its content needs
+# ret:   the size
+pub fun fill_min(least: i32) ui.Size {
+    ret ui.Size.fill{least};
+}
+
+# a share of the frame from 0 to 1, so frac(0.5) twice splits a row in two
+# ---
+# f:   the share
+# ret: the size
+pub fun frac(f: f32) ui.Size {
+    ret ui.Size.frac{f};
+}
+
+# the frame items go in now
+fun top(u: *ui.Ui) *ui.Frame {
+    ret ?u.frames.data[u.frames.len - 1];
+}
+
+# a share as cells of a frame full long with items gap apart, other sizes as they are
+fun share(s: ui.Size, full: i32, gap: i32) ui.Size {
+    if (sel s.frac) {
+        val w: i32 = (s.frac * (full + gap)::f32)::i32 - gap;
+        ret ui.Size.cells{geom.max(w, 0)};
+    }
+
+    ret s;
+}
+
+# the length a size takes in the room left, never past it or below 0
+fun length(s: ui.Size, room: i32) i32 {
+    if (sel s.cells) { ret geom.clamp(s.cells, 0, geom.max(room, 0)); }
+
+    ret geom.max(room, 0);
+}
+
+# the rect for the next widget
+# ---
+# u:   the ui
+# w:   the widget's own width
+# h:   the widget's own height
+# ret: where it goes
+pub fun next(u: *ui.Ui, w: ui.Size, h: ui.Size) geom.Rect {
+    val f: *ui.Frame = top(u);
+    if (f.pinned) {
+        f.pinned = false;
+        f.has_w  = false;
+        f.has_h  = false;
+        ret f.put;
+    }
+
+    # overrides hold once
+    var ww: ui.Size = w;
+    var hh: ui.Size = h;
+    if (f.has_w) { ww = f.want_w; }
+    if (f.has_h) { hh = f.want_h; }
+    f.has_w = false;
+    f.has_h = false;
+
+    var r:    geom.Rect;
+    var lead: i32 = 0;
+    if (f.pen > 0) { lead = f.gap; }
+
+    if (sel f.axis.row) {
+        ww  = share(ww, f.area.w, f.gap);
+        hh  = share(hh, f.area.h, 0);
+        r.x = f.area.x + f.pen + lead;
+        r.y = f.area.y;
+        r.w = length(ww, f.area.w - f.pen - lead);
+        r.h = length(hh, f.area.h);
+
+        f.pen    = f.pen + lead + r.w;
+        f.used_w = f.pen;
+        f.used_h = geom.max(f.used_h, r.h);
+
+        ret r;
+    }
+
+    ww  = share(ww, f.area.w, 0);
+    hh  = share(hh, f.area.h, f.gap);
+    r.x = f.area.x;
+    r.y = f.area.y + f.pen + lead;
+    r.w = length(ww, f.area.w);
+    r.h = length(hh, f.area.h - f.pen - lead);
+
+    f.pen    = f.pen + lead + r.h;
+    f.used_h = f.pen;
+    f.used_w = geom.max(f.used_w, r.w);
+
+    ret r;
+}
+
+# pin the rect the next widget takes, outside the flow
+# ---
+# u: the ui
+# r: the rect
+pub fun put(u: *ui.Ui, r: geom.Rect) {
+    val f: *ui.Frame = top(u);
+    f.put    = r;
+    f.pinned = true;
+}
+
+# override the next widget's own sizes
+# ---
+# u: the ui
+# w: the width to take
+# h: the height to take
+pub fun size(u: *ui.Ui, w: ui.Size, h: ui.Size) {
+    val f: *ui.Frame = top(u);
+    f.want_w = w;
+    f.want_h = h;
+    f.has_w  = true;
+    f.has_h  = true;
+}
+
+# override the next widget's own width, keeping its height
+# ---
+# u: the ui
+# w: the width to take
+pub fun width(u: *ui.Ui, w: ui.Size) {
+    val f: *ui.Frame = top(u);
+    f.want_w = w;
+    f.has_w  = true;
+}
+
+# override the next widget's own height, keeping its width
+# ---
+# u: the ui
+# h: the height to take
+pub fun height(u: *ui.Ui, h: ui.Size) {
+    val f: *ui.Frame = top(u);
+    f.want_h = h;
+    f.has_h  = true;
+}
+
+# the space left in the current frame
+# ---
+# u:   the ui
+# ret: the rect from the pen to the frame's end
+pub fun avail(u: *ui.Ui) geom.Rect {
+    val f:    *ui.Frame = top(u);
+    var lead: i32       = 0;
+    if (f.pen > 0) { lead = f.gap; }
+
+    if (sel f.axis.row) {
+        val w: i32 = geom.max(f.area.w - f.pen - lead, 0);
+        ret geom.Rect{x: f.area.x + f.pen + lead, y: f.area.y, w: w, h: f.area.h};
+    }
+
+    val h: i32 = geom.max(f.area.h - f.pen - lead, 0);
+
+    ret geom.Rect{x: f.area.x, y: f.area.y + f.pen + lead, w: f.area.w, h: h};
+}
+
+# leave n cells of space along the current axis
+# ---
+# u: the ui
+# n: the space
+pub fun space(u: *ui.Ui, n: i32) {
+    val f: *ui.Frame = top(u);
+    f.pen = f.pen + n;
+}
+
+# open a frame over r, as a container does over its content box
+# ---
+# u:    the ui
+# r:    the content box
+# axis: the direction items advance in
+# gap:  cells between items
+pub fun push(u: *ui.Ui, r: geom.Rect, axis: ui.Axis, gap: i32) {
+    val e: res[usize, allo.Error] = vec.push[ui.Frame](?u.frames, ui.frame_of(r, axis, gap));
+    if (sel e.err) { u.store.oom = true; }
+}
+
+# close a frame opened by push
+# ---
+# u:   the ui
+# ret: the columns and rows its items used
+pub fun pop(u: *ui.Ui) geom.Rect {
+    if (u.frames.len <= 1) { ret geom.Rect{}; }
+
+    u.frames.len = u.frames.len - 1;
+    val f: *ui.Frame = ?u.frames.data[u.frames.len];
+
+    ret geom.Rect{x: f.area.x, y: f.area.y, w: f.used_w, h: f.used_h};
+}
+
+# place the items until end side by side, with gap cells between them
+# ---
+# u:   the ui
+# gap: cells between items
+pub fun row(u: *ui.Ui, gap: i32) {
+    push(u, avail(u), ui.Axis.row{}, gap);
+}
+
+# place the items until end one under another, with gap rows between them
+# ---
+# u:   the ui
+# gap: rows between items
+pub fun column(u: *ui.Ui, gap: i32) {
+    push(u, avail(u), ui.Axis.column{}, gap);
+}
+
+# place the items until end in a column inside padding over the space left
+# ---
+# u: the ui
+# e: the padding
+pub fun inset(u: *ui.Ui, e: geom.Edges) {
+    push(u, geom.pad(avail(u), e), ui.Axis.column{}, 0);
+}
+
+# close a row, column or inset and advance the parent past what it took
+#
+# a row takes the rows its tallest item used across the whole frame, a
+# column or an inset the rows its items used, and an inset its padding too.
+# ---
+# u: the ui
+pub fun end(u: *ui.Ui) {
+    val e: geom.Rect = pop(u);
+    val p: *ui.Frame = top(u);
+    val a: geom.Rect = avail(u);
+
+    # the padding around an inset counts toward what it took
+    val pad_w: i32 = geom.max(e.x - a.x, 0);
+    val pad_h: i32 = geom.max(e.y - a.y, 0);
+    if (sel p.axis.row) {
+        next(u, ui.Size.cells{e.w + pad_w * 2}, ui.Size.fill{0});
+        ret;
+    }
+
+    next(u, ui.Size.fill{0}, ui.Size.cells{e.h + pad_h * 2});
+}
+
+test next__rows_columns_shares_and_overrides {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var none: [1]io.Key;
+    ui.begin(?u, ui.input(?none[0], 0));
+
+    row(?u, 1);
+    width(?u, frac(0.5));
+    val l: geom.Rect = next(?u, fill(), fill());
+    val r: geom.Rect = next(?u, fill(), fill());
+    end(?u);
+    # 40 columns, a gap of 1: 19 and 20
+    if (l.w != 19 || r.x != 20 || r.w != 20 || l.h != 12) { ret 2; }
+
+    val b: geom.Rect = next(?u, fill(), cells(3));
+    if (b.y != 12 || b.h != 0) { ret 3; }
+
+    ui.end(?u);
+
+    ui.begin(?u, ui.input(?none[0], 0));
+    column(?u, 0);
+    val t: geom.Rect = next(?u, fill(), cells(2));
+    inset(?u, geom.edges(1));
+    val c: geom.Rect = next(?u, fill(), cells(1));
+    end(?u);
+    val d: geom.Rect = next(?u, fill(), cells(1));
+    end(?u);
+    if (t.h != 2 || c.x != 1 || c.y != 3 || c.w != 38) { ret 4; }
+    if (d.y != 5)                                      { ret 5; }
+
+    val o: io.Output = ui.end(?u);
+    if (o.open != 0) { ret 6; }
+
+    ui.free(?u);
+}

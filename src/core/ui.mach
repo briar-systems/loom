@@ -1,0 +1,884 @@
+# the ui: one frame of input in, one buffer of cells and an output back
+#
+# a frame runs begin, the widgets, then end. widgets place themselves through
+# the layout frame stack (loom.core.layout), claim the keyboard through
+# interact and the key functions, draw into buf and keep what must outlive a
+# frame in the state store under their id. the ui owns no terminal: a session
+# (loom.core.session) draws buf after end, or any host may read it.
+#
+# the keyboard has one focus. a widget that claims it with interact is a tab
+# stop, tab and shift-tab move the focus through the stops of the frame
+# before, and a widget acts on keys only while it holds the focus. a popup or
+# dialog opens a layer: while a layer is open, keys go only to widgets drawn
+# inside the topmost one, and the focus moves into it and comes back to where
+# it was when it closes. a widget takes the keys it acts on, so nothing drawn
+# after it acts on them again: an app checks its own shortcuts after the
+# widgets. while a text field holds the focus, plain characters are typing
+# and key never reports them.
+
+use std.types.bool.bool;
+use std.types.bool.false;
+use std.types.bool.true;
+use std.types.error.err;
+use std.types.result.res;
+use std.types.size.usize;
+use std.types.string.str;
+use std.types.string.str_len;
+
+use loom.core.buffer;
+use loom.core.cell;
+use loom.core.geom;
+use bid: loom.core.id;
+use loom.core.io;
+use loom.core.render;
+use loom.core.state;
+use th: loom.core.theme;
+use loom.core.width;
+use allo: std.allocator;
+use std.allocator.page;
+use vec:    std.collections.vector;
+use stdout: std.print;
+
+# what one widget did with the keyboard this frame, the value every widget returns
+# ---
+# id:        the widget's id
+# rect:      the rect it took
+# focused:   it holds the keyboard focus
+# changed:   it changed the value it edits
+# activated: enter was pressed on it, or it was chosen
+pub rec Response {
+    id:        u64;
+    rect:      geom.Rect;
+    focused:   bool;
+    changed:   bool;
+    activated: bool;
+}
+
+# a size a widget asks the layout for along one axis
+# ---
+# cells: exactly this many cells
+# fill:  the rest of the frame, needing at least this many cells to show its content
+# frac:  this share of the frame, gaps counted so shares summing to 1 fill it exactly
+pub tag Size: u8 {
+    cells: i32;
+    fill:  i32;
+    frac:  f32;
+}
+
+# the direction a layout frame places items in
+# ---
+# column: one under another
+# row:    side by side
+pub tag Axis: u8 {
+    column;
+    row;
+}
+
+# one level of layout: a content box and a pen moving through it
+# ---
+# area:   the content box
+# axis:   the direction items advance in
+# gap:    cells between items
+# pen:    offset of the next item from the box's start along the axis
+# used_w: columns the items took
+# used_h: rows the items took
+# put:    a rect pinned for the next item
+# pinned: whether put holds
+# want_w: a width overriding the next item's own
+# want_h: a height overriding the next item's own
+# has_w:  whether want_w holds
+# has_h:  whether want_h holds
+pub rec Frame {
+    area:   geom.Rect;
+    axis:   Axis;
+    gap:    i32;
+    pen:    i32;
+    used_w: i32;
+    used_h: i32;
+    put:    geom.Rect;
+    pinned: bool;
+    want_w: Size;
+    want_h: Size;
+    has_w:  bool;
+    has_h:  bool;
+}
+
+# a tab stop: an id that took the focus and the layer it was drawn in
+# ---
+# id:    the widget's id
+# layer: the layer's id, 0 for the base
+pub rec Stop {
+    id:    u64;
+    layer: u64;
+}
+
+# what the ui keeps for a layer between frames
+# ---
+# focus: the id that last held the focus in it
+rec Held {
+    focus: u64;
+}
+
+# one ui: its input, output, cells, state and the stacks a frame opens
+# ---
+# a:      the allocator
+# in:     this frame's input
+# out:    what this frame asks of the host
+# buf:    the frame's cells
+# theme:  the theme drawn with now
+# store:  state kept by id
+# themes: the themes push_theme replaced
+# ids:    the id scope stack
+# frames: the layout frame stack
+# clips:  the clips push_clip replaced
+# layers: the open layers
+# stops:  tab stops this frame
+# before: tab stops the frame before, which tab moves through
+# taken:  per key of this frame's input, whether a widget took it
+# screen: the whole terminal
+# frame:  frames run so far
+# focus:  the id holding the keyboard focus, 0 for none
+# seen:   the focused id took a stop this frame
+# layer:  the layer drawn in now, 0 for the base
+# top:    the topmost layer the frame before, which keys go to
+# opened: the topmost layer opened this frame
+# typing: a text field holds the focus this frame
+# typed:  a text field held the focus the frame before
+# open:   the OPEN_ bits the last frame left
+pub rec Ui {
+    a:      *allo.Allocator;
+    in:     io.Input;
+    out:    io.Output;
+    buf:    buffer.Buffer;
+    theme:  th.Theme;
+    store:  state.Store;
+    themes: vec.Vector[th.Theme];
+    ids:    vec.Vector[u64];
+    frames: vec.Vector[Frame];
+    clips:  vec.Vector[geom.Rect];
+    layers: vec.Vector[u64];
+    stops:  vec.Vector[Stop];
+    before: vec.Vector[Stop];
+    taken:  vec.Vector[bool];
+    screen: geom.Rect;
+    frame:  u64;
+    focus:  u64;
+    seen:   bool;
+    layer:  u64;
+    top:    u64;
+    opened: u64;
+    typing: bool;
+    typed:  bool;
+    open:   u8;
+}
+
+# open a ui with the default theme
+# ---
+# ui: the ui
+# a:  the allocator for everything it keeps
+pub fun init(ui: *Ui, a: *allo.Allocator) {
+    ui.a     = a;
+    ui.theme = th.DEFAULT;
+    buffer.init(?ui.buf, a);
+    state.init(?ui.store, a);
+    ui.themes = vec.init[th.Theme](a);
+    ui.ids    = vec.init[u64](a);
+    ui.frames = vec.init[Frame](a);
+    ui.clips  = vec.init[geom.Rect](a);
+    ui.layers = vec.init[u64](a);
+    ui.stops  = vec.init[Stop](a);
+    ui.before = vec.init[Stop](a);
+    ui.taken  = vec.init[bool](a);
+    ui.frame  = 0;
+    ui.focus  = 0;
+    ui.top    = 0;
+    ui.typing = false;
+    ui.typed  = false;
+    ui.open   = 0;
+}
+
+# keep e in first when it is the first error
+fun keep(first: *err[allo.Error], e: err[allo.Error]) {
+    if (sel e.err && sel first.ok) { @first = e; }
+}
+
+# release everything the ui keeps
+# ---
+# ui:  the ui
+# ret: the first error the allocator gave, if any
+pub fun free(ui: *Ui) err[allo.Error] {
+    var first: err[allo.Error] = err[allo.Error].ok{};
+    keep(?first, buffer.free(?ui.buf));
+    keep(?first, state.free(?ui.store));
+    keep(?first, vec.dnit[th.Theme](?ui.themes));
+    keep(?first, vec.dnit[u64](?ui.ids));
+    keep(?first, vec.dnit[Frame](?ui.frames));
+    keep(?first, vec.dnit[geom.Rect](?ui.clips));
+    keep(?first, vec.dnit[u64](?ui.layers));
+    keep(?first, vec.dnit[Stop](?ui.stops));
+    keep(?first, vec.dnit[Stop](?ui.before));
+    keep(?first, vec.dnit[bool](?ui.taken));
+
+    ret first;
+}
+
+# push onto a vector, marking the store oom when it fails
+fun push[T](ui: *Ui, v: *vec.Vector[T], x: T) {
+    val r: res[usize, allo.Error] = vec.push[T](v, x);
+    if (sel r.err) { ui.store.oom = true; }
+}
+
+# a fresh layout frame over a box
+# ---
+# area: the content box
+# axis: the direction items advance in
+# gap:  cells between items
+# ret:  the frame
+pub fun frame_of(area: geom.Rect, axis: Axis, gap: i32) Frame {
+    var f: Frame;
+    f.area = area;
+    f.axis = axis;
+    f.gap  = gap;
+
+    ret f;
+}
+
+# start a frame
+# ---
+# ui: the ui
+# in: what the host gathered since the last frame, the terminal's size with it
+pub fun begin(ui: *Ui, in: io.Input) {
+    ui.in     = in;
+    ui.out    = io.Output{};
+    ui.screen = geom.Rect{x: 0, y: 0, w: geom.max(in.cols, 0), h: geom.max(in.rows, 0)};
+
+    val be: err[allo.Error] = buffer.reset(?ui.buf, ui.screen.w, ui.screen.h, th.text(?ui.theme));
+    if (sel be.err) { ui.store.oom = true; }
+
+    # the stops of the last frame are the ones tab moves through
+    val s: vec.Vector[Stop] = ui.stops;
+    ui.stops  = ui.before;
+    ui.before = s;
+    vec.clear[Stop](?ui.stops);
+
+    vec.clear[bool](?ui.taken);
+    var i: usize = 0;
+    for (i < in.nkeys) {
+        push[bool](ui, ?ui.taken, false);
+        i = i + 1;
+    }
+
+    ui.typed  = ui.typing;
+    ui.typing = false;
+    ui.seen   = false;
+    ui.layer  = 0;
+    ui.opened = 0;
+    vec.clear[u64](?ui.ids);
+    vec.clear[Frame](?ui.frames);
+    vec.clear[geom.Rect](?ui.clips);
+    vec.clear[u64](?ui.layers);
+    vec.clear[th.Theme](?ui.themes);
+    push[u64](ui, ?ui.ids, bid.ROOT);
+    push[Frame](ui, ?ui.frames, frame_of(ui.screen, Axis.column{}, 0));
+}
+
+# the layer a stop of this frame was drawn in, or none
+fun stop_layer(ui: *Ui, id: u64, layer: *u64) bool {
+    var i: usize = 0;
+    for (i < ui.stops.len) {
+        if (ui.stops.data[i].id == id) {
+            @layer = ui.stops.data[i].layer;
+            ret true;
+        }
+        i = i + 1;
+    }
+
+    ret false;
+}
+
+# the state id a layer keeps its last focus under
+fun held_id(layer: u64) u64 {
+    ret bid.of_int(bid.ROOT ^ 0x666f637573, layer);
+}
+
+# move the focus with tab and shift-tab through this frame's stops in the top layer
+fun cycle(ui: *Ui) {
+    val ahead: bool = take(ui, io.KEY_TAB);
+    val back:  bool = take_chord(ui, io.KEY_TAB, io.MOD_SHIFT);
+    if (!ahead && !back) { ret; }
+
+    var ring: vec.Vector[u64] = vec.init[u64](ui.a);
+    fin { vec.dnit[u64](?ring); }
+    var at: usize = 0;
+    var i:  usize = 0;
+    for (i < ui.stops.len) {
+        if (ui.stops.data[i].layer == ui.opened) {
+            if (ui.stops.data[i].id == ui.focus) { at = ring.len; }
+            push[u64](ui, ?ring, ui.stops.data[i].id);
+        }
+        i = i + 1;
+    }
+    if (ring.len == 0) { ret; }
+
+    if (back) { at = (at + ring.len - 1) % ring.len; }
+    or        { at = (at + 1) % ring.len; }
+    ui.focus = ring.data[at];
+}
+
+# keep the focus on a stop of the top layer, back where it last was there
+fun settle(ui: *Ui) {
+    var layer: u64  = 0;
+    val found: bool = stop_layer(ui, ui.focus, ?layer);
+    if (found && layer == ui.opened) { ret; }
+
+    # where the focus last was in this layer, else its first stop
+    val held: *Held = state.get[Held](?ui.store, held_id(ui.opened));
+    var back: u64   = 0;
+    if (held.focus != 0 && stop_layer(ui, held.focus, ?layer) && layer == ui.opened) { back = held.focus; }
+    if (back == 0) {
+        var i: usize = 0;
+        for (i < ui.stops.len && back == 0) {
+            if (ui.stops.data[i].layer == ui.opened) { back = ui.stops.data[i].id; }
+            i = i + 1;
+        }
+    }
+    if (back != ui.focus) { ui.out.redraw = true; }
+    ui.focus = back;
+}
+
+# report the stacks the frame left open, once in a debug build
+fun balance(ui: *Ui) {
+    var o: u8 = 0;
+    if (ui.frames.len != 1) { o = o | io.OPEN_FRAME; }
+    if (ui.ids.len != 1)    { o = o | io.OPEN_ID; }
+    if (ui.layers.len != 0) { o = o | io.OPEN_LAYER; }
+    if (ui.clips.len != 0)  { o = o | io.OPEN_CLIP; }
+
+    $if ($mach.build.mode == $mach.mode.debug) {
+        if (o != 0 && ui.open == 0) {
+            stdout.eprintlnf("loom: frame {} left stacks open (bits {}: 1 layout, 2 id, 4 layer, 8 clip)", ui.frame, o);
+        }
+    }
+
+    ui.open     = o;
+    ui.out.open = o;
+}
+
+# finish the frame
+# ---
+# ui:  the ui
+# ret: what the frame asks of the host
+pub fun end(ui: *Ui) io.Output {
+    balance(ui);
+
+    cycle(ui);
+    settle(ui);
+    state.pin[Held](?ui.store, held_id(ui.opened), true);
+    state.get[Held](?ui.store, held_id(ui.opened)).focus = ui.focus;
+
+    # the keys go to a layer that opened, or back down when it closed
+    if (ui.opened != ui.top) { ui.out.redraw = true; }
+    ui.top = ui.opened;
+
+    state.sweep(?ui.store);
+    ui.frame = ui.frame + 1;
+
+    ret ui.out;
+}
+
+# the frame's cells, for a host to draw after end
+# ---
+# ui:  the ui
+# ret: the buffer
+pub fun cells(ui: *Ui) *buffer.Buffer {
+    ret ?ui.buf;
+}
+
+# claim the keyboard focus as a tab stop and report whether the id holds it
+# ---
+# ui:  the ui
+# id:  the widget's id
+# r:   the rect it took
+# ret: its response, focused filled in
+pub fun interact(ui: *Ui, id: u64, r: geom.Rect) Response {
+    push[Stop](ui, ?ui.stops, Stop{id: id, layer: ui.layer});
+
+    var rs: Response;
+    rs.id      = id;
+    rs.rect    = r;
+    rs.focused = ui.focus == id && id != 0;
+    if (rs.focused) { ui.seen = true; }
+
+    ret rs;
+}
+
+# give the focus to an id, from the next frame
+# ---
+# ui: the ui
+# id: the id to focus
+pub fun focus(ui: *Ui, id: u64) {
+    ui.focus      = id;
+    ui.out.redraw = true;
+}
+
+# whether an id holds the keyboard focus
+# ---
+# ui:  the ui
+# id:  the id
+# ret: it holds the focus, never for id 0
+pub fun focused(ui: *Ui, id: u64) bool {
+    ret ui.focus == id && id != 0;
+}
+
+# whether the widgets drawn now receive keys: they are in the topmost layer
+# ---
+# ui:  the ui
+# ret: keys reach them
+pub fun active(ui: *Ui) bool {
+    ret ui.layer == ui.top;
+}
+
+# mark that a text field holds the focus, so plain characters are typing
+# ---
+# ui: the ui
+pub fun typing(ui: *Ui) {
+    ui.typing = true;
+}
+
+# the index of an untaken key with this code and these mods, or nkeys
+fun find_key(ui: *Ui, code: u32, mods: u8) usize {
+    if (!active(ui)) { ret ui.in.nkeys; }
+
+    var i: usize = 0;
+    for (i < ui.in.nkeys) {
+        val k: io.Key = ui.in.keys[i];
+        if (k.code == code && k.mods == mods && !ui.taken.data[i]) { ret i; }
+        i = i + 1;
+    }
+
+    ret ui.in.nkeys;
+}
+
+# whether a key was pressed this frame with these exact modifiers, and is still untaken
+#
+# a plain character while a text field holds the focus is typing, not a key.
+# ---
+# ui:   the ui
+# code: the key code
+# mods: the MOD_ bits that must be held, and no others
+# ret:  it was pressed so
+pub fun chord(ui: *Ui, code: u32, mods: u8) bool {
+    val k: io.Key = io.Key{code: code, mods: mods};
+    if ((ui.typing || ui.typed) && io.is_text(k)) { ret false; }
+
+    ret find_key(ui, code, mods) < ui.in.nkeys;
+}
+
+# whether a key was pressed this frame with no modifiers, and is still untaken
+# ---
+# ui:   the ui
+# code: the key code
+# ret:  it was pressed
+pub fun key(ui: *Ui, code: u32) bool {
+    ret chord(ui, code, 0);
+}
+
+# take a key pressed with these exact modifiers, so nothing after acts on it
+# ---
+# ui:   the ui
+# code: the key code
+# mods: the MOD_ bits
+# ret:  it was pressed and is now taken
+pub fun take_chord(ui: *Ui, code: u32, mods: u8) bool {
+    val i: usize = find_key(ui, code, mods);
+    if (i >= ui.in.nkeys) { ret false; }
+
+    ui.taken.data[i] = true;
+    ret true;
+}
+
+# take a key pressed with no modifiers
+# ---
+# ui:   the ui
+# code: the key code
+# ret:  it was pressed and is now taken
+pub fun take(ui: *Ui, code: u32) bool {
+    ret take_chord(ui, code, 0);
+}
+
+# the untaken key at an index of this frame's input, for a widget that reads every key, as a field does
+# ---
+# ui:  the ui
+# i:   the index, below in.nkeys
+# ret: the key, or nil when taken or outside the topmost layer
+pub fun key_at(ui: *Ui, i: usize) *io.Key {
+    if (!active(ui) || i >= ui.in.nkeys || ui.taken.data[i]) { ret nil; }
+
+    ret ?ui.in.keys[i];
+}
+
+# take the key at an index of this frame's input
+# ---
+# ui: the ui
+# i:  the index
+pub fun take_at(ui: *Ui, i: usize) {
+    if (i < ui.taken.len) { ui.taken.data[i] = true; }
+}
+
+# open a layer drawn above everything before it, as a popup or dialog does
+# ---
+# ui:  the ui
+# key: the layer's id
+# ret: the layer it opened over, for end_layer
+pub fun begin_layer(ui: *Ui, key: u64) u64 {
+    val under: u64 = ui.layer;
+    push[u64](ui, ?ui.layers, key);
+    ui.layer  = key;
+    ui.opened = key;
+
+    ret under;
+}
+
+# close a layer begin_layer opened
+# ---
+# ui:    the ui
+# under: what begin_layer returned
+pub fun end_layer(ui: *Ui, under: u64) {
+    if (ui.layers.len > 0) { ui.layers.len = ui.layers.len - 1; }
+    ui.layer = under;
+}
+
+# draw only inside a rect until pop_clip
+# ---
+# ui: the ui
+# r:  the rect, cut to the current clip
+pub fun push_clip(ui: *Ui, r: geom.Rect) {
+    push[geom.Rect](ui, ?ui.clips, buffer.push_clip(?ui.buf, r));
+}
+
+# restore the clip push_clip replaced
+# ---
+# ui: the ui
+pub fun pop_clip(ui: *Ui) {
+    if (ui.clips.len == 0) { ret; }
+
+    ui.clips.len = ui.clips.len - 1;
+    ui.buf.clip  = ui.clips.data[ui.clips.len];
+}
+
+# draw with t until pop_theme
+# ---
+# ui: the ui
+# t:  the theme
+pub fun push_theme(ui: *Ui, t: th.Theme) {
+    push[th.Theme](ui, ?ui.themes, ui.theme);
+    ui.theme = t;
+}
+
+# restore the theme push_theme replaced
+# ---
+# ui: the ui
+pub fun pop_theme(ui: *Ui) {
+    if (ui.themes.len == 0) { ret; }
+
+    ui.themes.len = ui.themes.len - 1;
+    ui.theme      = ui.themes.data[ui.themes.len];
+}
+
+# the id of a key under the current scope
+#
+# text after ## in a label keeps its id apart without showing, and ### makes
+# only the text after it the id, so a label can change while its id holds.
+# ---
+# ui:  the ui
+# key: the key, often a label
+# ret: the id
+pub fun id(ui: *Ui, key: str) u64 {
+    val parent: u64 = ui.ids.data[ui.ids.len - 1];
+    if (key == nil) { ret bid.of(parent, key); }
+
+    val n: usize = str_len(key);
+    var i: usize = 0;
+    for (i + 2 < n) {
+        if (key[i] == '#' && key[i + 1] == '#' && key[i + 2] == '#') { ret bid.of(parent, ?key[i + 3]); }
+        i = i + 1;
+    }
+
+    ret bid.of_n(parent, key, n);
+}
+
+# the bytes of a label that show, those before any ##
+# ---
+# s:   the label
+# ret: how many bytes show
+pub fun shown(s: str) usize {
+    if (s == nil) { ret 0; }
+
+    var i: usize = 0;
+    for (s[i] != 0) {
+        if (s[i] == '#' && s[i + 1] == '#') { ret i; }
+        i = i + 1;
+    }
+
+    ret i;
+}
+
+# the id of an integer key under the current scope
+# ---
+# ui:  the ui
+# n:   the key
+# ret: the id
+pub fun id_int(ui: *Ui, n: u64) u64 {
+    ret bid.of_int(ui.ids.data[ui.ids.len - 1], n);
+}
+
+# scope the ids made until pop_id under a key, so repeated labels stay distinct
+# ---
+# ui:  the ui
+# key: the scope's key
+pub fun push_id(ui: *Ui, key: str) {
+    push[u64](ui, ?ui.ids, id(ui, key));
+}
+
+# scope ids under an id already made
+# ---
+# ui:  the ui
+# sid: the scope's id
+pub fun push_scope(ui: *Ui, sid: u64) {
+    push[u64](ui, ?ui.ids, sid);
+}
+
+# close the scope a push_id or push_scope opened
+# ---
+# ui: the ui
+pub fun pop_id(ui: *Ui) {
+    if (ui.ids.len > 1) { ui.ids.len = ui.ids.len - 1; }
+}
+
+# the T an id keeps across frames (see loom.core.state)
+# ---
+# [T]: the type kept
+# ui:  the ui
+# id:  the id
+# ret: the kept T
+pub fun get[T](ui: *Ui, id: u64) *T {
+    ret state.get[T](?ui.store, id);
+}
+
+# ask for another frame right away, as a widget does when its state moved
+# ---
+# ui: the ui
+pub fun redraw(ui: *Ui) {
+    ui.out.redraw = true;
+}
+
+# show the terminal's cursor at a cell, as a text field does at its caret
+# ---
+# ui: the ui
+# x:  the column
+# y:  the row
+pub fun set_cursor(ui: *Ui, x: i32, y: i32) {
+    ui.out.cursor = render.Cursor{show: true, x: x, y: y};
+}
+
+# the columns the shown part of a label takes
+# ---
+# s:   the label
+# ret: its display width
+pub fun text_width(s: str) i32 {
+    if (s == nil) { ret 0; }
+
+    ret width.text(s, shown(s));
+}
+
+# draw n bytes of text from a cell, cut at the clip
+# ---
+# ui:  the ui
+# x:   the first column
+# y:   the row
+# s:   the text
+# n:   how many bytes
+# st:  the style
+# ret: the column after the text
+pub fun print_n(ui: *Ui, x: i32, y: i32, s: *u8, n: usize, st: cell.Style) i32 {
+    ret buffer.text(?ui.buf, x, y, s, n, st);
+}
+
+# draw the shown part of a label from a cell, cut at the clip
+# ---
+# ui:  the ui
+# x:   the first column
+# y:   the row
+# s:   the label
+# st:  the style
+# ret: the column after the text
+pub fun print(ui: *Ui, x: i32, y: i32, s: str, st: cell.Style) i32 {
+    if (s == nil) { ret x; }
+
+    ret print_n(ui, x, y, s, shown(s), st);
+}
+
+# draw n bytes of text on the first row of a rect, cut to fit with an ellipsis
+# ---
+# ui:  the ui
+# r:   the rect
+# s:   the text
+# n:   how many bytes
+# st:  the style
+# ret: the column after the text
+pub fun print_fit(ui: *Ui, r: geom.Rect, s: *u8, n: usize, st: cell.Style) i32 {
+    if (r.w <= 0 || r.h <= 0)    { ret r.x; }
+    if (width.text(s, n) <= r.w) { ret buffer.text_to(?ui.buf, r.x, r.y, s, n, st, r.x + r.w); }
+
+    # room for the ellipsis, one cell of … or three of ... in ascii
+    var tail: i32 = 1;
+    if (ui.theme.lines.h == '-') { tail = 3; }
+    if (r.w <= tail)             { ret buffer.text_to(?ui.buf, r.x, r.y, s, n, st, r.x + r.w); }
+
+    val end: i32 = buffer.text_to(?ui.buf, r.x, r.y, s, n, st, r.x + r.w - tail);
+    if (tail == 1) {
+        buffer.put(?ui.buf, end, r.y, 0x2026, st);
+        ret end + 1;
+    }
+    val dots: [3]u8 = "...";
+
+    ret buffer.text_to(?ui.buf, end, r.y, ?dots[0], 3, st, r.x + r.w);
+}
+
+# draw the shown part of a label on the first row of a rect, cut to fit with an ellipsis
+# ---
+# ui:  the ui
+# r:   the rect
+# s:   the label
+# st:  the style
+# ret: the column after the text
+pub fun print_in(ui: *Ui, r: geom.Rect, s: str, st: cell.Style) i32 {
+    if (s == nil) { ret r.x; }
+
+    ret print_fit(ui, r, s, shown(s), st);
+}
+
+# fill a rect with blanks in a style
+# ---
+# ui: the ui
+# r:  the rect
+# st: the style
+pub fun fill(ui: *Ui, r: geom.Rect, st: cell.Style) {
+    buffer.fill(?ui.buf, r, ' ', st);
+}
+
+# restyle a rect, keeping its glyphs
+# ---
+# ui: the ui
+# r:  the rect
+# st: the style
+pub fun paint(ui: *Ui, r: geom.Rect, st: cell.Style) {
+    buffer.paint(?ui.buf, r, st);
+}
+
+# a box along a rect's edge in the theme's lines, with a title in its top edge
+# ---
+# ui:      the ui
+# r:       the rect
+# title:   the title, or nil
+# focused: the box holds the focus, drawn in the accent
+pub fun box(ui: *Ui, r: geom.Rect, title: str, focused: bool) {
+    buffer.frame(?ui.buf, r, ?ui.theme.lines, th.border(?ui.theme, focused));
+    if (title == nil || r.w < 5) { ret; }
+
+    val tr: geom.Rect  = geom.Rect{x: r.x + 2, y: r.y, w: r.w - 4, h: 1};
+    val sp: cell.Style = th.border(?ui.theme, focused);
+    buffer.put(?ui.buf, tr.x - 1, r.y, ' ', sp);
+    val end: i32 = print_in(ui, tr, title, th.title(?ui.theme, focused));
+    if (end < r.x + r.w - 1) { buffer.put(?ui.buf, end, r.y, ' ', sp); }
+}
+
+# a ui on a page allocator with no input yet
+#[testing]
+pub fun opened(u: *Ui, a: *allo.Allocator) bool {
+    val made: err[allo.Error] = page.make(a);
+    if (sel made.err) { ret false; }
+    init(u, a);
+
+    ret true;
+}
+
+# an input of a size holding some keys
+#[testing]
+pub fun input(keys: *io.Key, n: usize) io.Input {
+    var in: io.Input;
+    in.keys  = keys;
+    in.nkeys = n;
+    in.cols  = 40;
+    in.rows  = 12;
+
+    ret in;
+}
+
+test focus__tab_moves_and_layers_take_the_keys {
+    var a: allo.Allocator;
+    var u: Ui;
+    if (!opened(?u, ?a)) { ret 1; }
+
+    var none: [1]io.Key;
+    begin(?u, input(?none[0], 0));
+    interact(?u, 11, geom.Rect{});
+    interact(?u, 22, geom.Rect{});
+    end(?u);
+    if (u.focus != 11) { ret 2; }
+
+    var tab: [1]io.Key;
+    tab[0] = io.Key{code: io.KEY_TAB, mods: 0};
+    begin(?u, input(?tab[0], 1));
+    interact(?u, 11, geom.Rect{});
+    interact(?u, 22, geom.Rect{});
+    end(?u);
+    if (u.focus != 22) { ret 3; }
+
+    # a layer takes the focus and the keys, and gives both back when it closes
+    var q: [1]io.Key;
+    q[0] = io.Key{code: 'q', mods: 0};
+    for (u.frame < 4) {
+        begin(?u, input(?q[0], 1));
+        interact(?u, 11, geom.Rect{});
+        interact(?u, 22, geom.Rect{});
+        val under: u64 = begin_layer(?u, 99);
+        interact(?u, 33, geom.Rect{});
+        end_layer(?u, under);
+        end(?u);
+    }
+    if (u.focus != 33) { ret 4; }
+
+    begin(?u, input(?q[0], 1));
+    val base_q: bool = key(?u, 'q');
+    val under:  u64  = begin_layer(?u, 99);
+    val top_q:  bool = key(?u, 'q');
+    end_layer(?u, under);
+    end(?u);
+    if (base_q || !top_q) { ret 5; }
+
+    begin(?u, input(?none[0], 0));
+    interact(?u, 11, geom.Rect{});
+    interact(?u, 22, geom.Rect{});
+    end(?u);
+    if (u.focus != 22) { ret 6; }
+
+    free(?u);
+}
+
+test keys__taken_once_and_hidden_while_typing {
+    var a: allo.Allocator;
+    var u: Ui;
+    if (!opened(?u, ?a)) { ret 1; }
+
+    var ks: [2]io.Key;
+    ks[0] = io.Key{code: io.KEY_ENTER, mods: 0};
+    ks[1] = io.Key{code: 'x', mods: 0};
+    begin(?u, input(?ks[0], 2));
+    if (!take(?u, io.KEY_ENTER) || key(?u, io.KEY_ENTER)) { ret 2; }
+    typing(?u);
+    if (key(?u, 'x') || key_at(?u, 1) == nil) { ret 3; }
+    end(?u);
+
+    free(?u);
+}

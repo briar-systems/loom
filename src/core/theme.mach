@@ -1,0 +1,169 @@
+# the theme: a palette of color roles and the lines boxes are drawn with
+#
+# widgets draw from roles, never from colors of their own, and derive the
+# style of a state (focused, selected, muted) from the roles by fixed rules,
+# the functions below. a theme is a plain value: assign fields to restyle,
+# copy and push one to restyle part of a frame. the default draws in the
+# terminal's own colors and its 16 named ones, so it follows the user's
+# palette, light or dark.
+
+use std.types.bool.bool;
+
+use loom.core.cell;
+use loom.core.color;
+use loom.core.lines;
+
+# a look: color roles and a line set
+# ---
+# background: behind everything
+# overlay:    behind popups and dialogs
+# raised:     fields, and the selection of a widget without the focus
+# primary:    the accent: the selection and border of the focused widget
+# on_primary: text drawn over primary
+# text:       body text
+# muted:      hints, descriptions and other quiet text
+# border:     box lines of widgets without the focus
+# bar:        behind status and key-help bars
+# on_bar:     text drawn over bar
+# success:    good news, and added lines of a diff
+# warning:    caution
+# danger:     destructive actions, errors, and removed lines of a diff
+# lines:      the line set boxes and rules are drawn with
+pub rec Theme {
+    background: color.Color;
+    overlay:    color.Color;
+    raised:     color.Color;
+    primary:    color.Color;
+    on_primary: color.Color;
+    text:       color.Color;
+    muted:      color.Color;
+    border:     color.Color;
+    bar:        color.Color;
+    on_bar:     color.Color;
+    success:    color.Color;
+    warning:    color.Color;
+    danger:     color.Color;
+    lines:      lines.Lines;
+}
+
+# the theme every ui starts with: the terminal's colors, a blue accent and light lines
+pub val DEFAULT: Theme = Theme{
+    background: color.Color.none{},
+    overlay:    color.Color.none{},
+    raised:     color.Color.ansi{8},
+    primary:    color.Color.ansi{4},
+    on_primary: color.Color.ansi{15},
+    text:       color.Color.none{},
+    muted:      color.Color.ansi{8},
+    border:     color.Color.ansi{8},
+    bar:        color.Color.ansi{8},
+    on_bar:     color.Color.ansi{15},
+    success:    color.Color.ansi{2},
+    warning:    color.Color.ansi{3},
+    danger:     color.Color.ansi{1},
+    lines:      lines.LIGHT
+};
+
+# a theme drawn with ascii lines, for a terminal that shows no box drawing
+# ---
+# t:   the theme
+# ret: the same colors on lines.ASCII
+pub fun ascii(t: Theme) Theme {
+    var r: Theme = t;
+    r.lines = lines.ASCII;
+
+    ret r;
+}
+
+# body text
+# ---
+# t:   the theme
+# ret: the style
+pub fun text(t: *Theme) cell.Style {
+    ret cell.style(t.text, t.background, 0);
+}
+
+# quiet text: hints and descriptions
+# ---
+# t:   the theme
+# ret: the style
+pub fun muted(t: *Theme) cell.Style {
+    ret cell.style(t.muted, t.background, 0);
+}
+
+# a title over a box
+# ---
+# t:       the theme
+# focused: the box holds the focus
+# ret:     the style
+pub fun title(t: *Theme, focused: bool) cell.Style {
+    if (focused) { ret cell.style(t.primary, t.background, cell.BOLD); }
+
+    ret cell.style(t.text, t.background, cell.BOLD);
+}
+
+# box lines
+# ---
+# t:       the theme
+# focused: the box holds the focus
+# ret:     the style
+pub fun border(t: *Theme, focused: bool) cell.Style {
+    if (focused) { ret cell.ink(t.primary); }
+
+    ret cell.ink(t.border);
+}
+
+# a selected row: the accent while its widget holds the focus, raised otherwise
+# ---
+# t:       the theme
+# focused: its widget holds the focus
+# ret:     the style
+pub fun selected(t: *Theme, focused: bool) cell.Style {
+    if (focused) { ret cell.style(t.on_primary, t.primary, cell.BOLD); }
+
+    ret cell.style(t.text, t.raised, 0);
+}
+
+# a status or key-help bar
+# ---
+# t:   the theme
+# ret: the style
+pub fun bar(t: *Theme) cell.Style {
+    ret cell.style(t.on_bar, t.bar, 0);
+}
+
+# a key's name on a key-help bar
+# ---
+# t:   the theme
+# ret: the style
+pub fun key(t: *Theme) cell.Style {
+    ret cell.style(t.on_primary, t.primary, cell.BOLD);
+}
+
+# the inside of a popup or dialog
+# ---
+# t:   the theme
+# ret: the style
+pub fun overlay(t: *Theme) cell.Style {
+    ret cell.style(t.text, t.overlay, 0);
+}
+
+# a text field
+# ---
+# t:       the theme
+# focused: it holds the focus
+# ret:     the style
+pub fun field(t: *Theme, focused: bool) cell.Style {
+    if (focused) { ret cell.style(t.text, t.raised, 0); }
+
+    ret cell.style(t.text, t.background, cell.UNDERLINE);
+}
+
+# text in a role's color on the background
+# ---
+# t:   the theme
+# c:   the role's color
+# ret: the style
+pub fun tint(t: *Theme, c: color.Color) cell.Style {
+    ret cell.style(c, t.background, 0);
+}

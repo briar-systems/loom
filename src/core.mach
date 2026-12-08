@@ -10,3 +10,8 @@ fwd loom.core.render;
 fwd loom.core.io;
 fwd loom.core.decode;
 fwd loom.core.session;
+fwd loom.core.id;
+fwd loom.core.state;
+fwd loom.core.theme;
+fwd loom.core.ui;
+fwd loom.core.layout;
