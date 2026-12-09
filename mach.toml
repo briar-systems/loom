@@ -69,4 +69,5 @@ link    = []
 need    = []
 
 [dep.std]
-path = "../mach-std"
+git = "https://github.com/briar-systems/mach-std"
+version = "^10.6.0"
