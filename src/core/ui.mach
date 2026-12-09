@@ -35,6 +35,7 @@ use loom.core.state;
 use th: loom.core.theme;
 use loom.core.width;
 use allo: std.allocator;
+#[testing]
 use std.allocator.page;
 use vec:    std.collections.vector;
 use stdout: std.print;

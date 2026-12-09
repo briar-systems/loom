@@ -1,18 +1,19 @@
 # shared drawing for the widgets: scroll bars and the probe tests drive frames with
 
+#[testing]
 use std.types.bool.bool;
+#[testing]
 use std.types.bool.false;
+#[testing]
 use std.types.bool.true;
 use std.types.size.usize;
 
 use loom.core.buffer;
 use loom.core.cell;
 use loom.core.geom;
+#[testing]
 use loom.core.io;
-use th: loom.core.theme;
 use loom.core.ui;
-use allo: std.allocator;
-use std.allocator.page;
 
 # a vertical scroll bar down a column: a shaded track and a solid thumb
 # ---

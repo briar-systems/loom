@@ -15,6 +15,7 @@ use std.types.result.res;
 use std.types.size.usize;
 
 use loom.core.geom;
+#[testing]
 use loom.core.io;
 use loom.core.ui;
 use allo: std.allocator;

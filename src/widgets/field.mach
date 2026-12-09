@@ -28,7 +28,9 @@ use loom.core.layout;
 use th: loom.core.theme;
 use loom.core.ui;
 use loom.core.width;
+#[testing]
 use loom.widgets.paint;
+#[testing]
 use allo: std.allocator;
 use std.text.utf8;
 

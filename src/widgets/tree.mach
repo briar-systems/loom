@@ -24,12 +24,14 @@ use loom.core.cell;
 use loom.core.geom;
 use bid: loom.core.id;
 use loom.core.io;
+#[testing]
 use loom.core.layout;
 use loom.core.state;
-use th: loom.core.theme;
 use loom.core.ui;
+#[testing]
 use loom.widgets.paint;
 use loom.widgets.rows;
+#[testing]
 use allo: std.allocator;
 
 # one node as the source reports it

@@ -7,7 +7,9 @@
 
 use std.types.bool.bool;
 use std.types.bool.false;
+#[testing]
 use std.types.bool.true;
+#[testing]
 use std.types.size.usize;
 use std.types.string.str;
 
@@ -19,7 +21,9 @@ use loom.core.state;
 use th: loom.core.theme;
 use loom.core.ui;
 use loom.widgets.modal;
+#[testing]
 use loom.widgets.paint;
+#[testing]
 use allo: std.allocator;
 
 # what the dialog got this frame
