@@ -8,6 +8,7 @@
 
 use std.types.size.usize;
 use std.types.string.str;
+#[testing]
 use std.types.string.str_len;
 
 use loom.core.buffer;
@@ -19,6 +20,7 @@ use th: loom.core.theme;
 use loom.core.ui;
 use loom.core.width;
 use loom.widgets.paint;
+#[testing]
 use allo: std.allocator;
 use std.text.utf8;
 

@@ -20,6 +20,7 @@ use loom.core.layout;
 use th: loom.core.theme;
 use loom.core.ui;
 use loom.widgets.paint;
+#[testing]
 use allo: std.allocator;
 
 # an open rows view

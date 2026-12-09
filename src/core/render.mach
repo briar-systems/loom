@@ -21,8 +21,8 @@ use std.types.string.str;
 use loom.core.buffer;
 use loom.core.cell;
 use loom.core.color;
-use loom.core.geom;
 use allo: std.allocator;
+#[testing]
 use std.allocator.page;
 use vec: std.collections.vector;
 

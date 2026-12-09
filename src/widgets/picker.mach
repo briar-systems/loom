@@ -13,7 +13,6 @@ use std.types.bool.true;
 use std.types.size.usize;
 use std.types.string.str;
 
-use loom.core.cell;
 use loom.core.geom;
 use loom.core.io;
 use loom.core.layout;
@@ -22,8 +21,10 @@ use th: loom.core.theme;
 use loom.core.ui;
 use loom.widgets.field;
 use loom.widgets.modal;
+#[testing]
 use loom.widgets.paint;
 use loom.widgets.rows;
+#[testing]
 use allo: std.allocator;
 use std.text.utf8;
 

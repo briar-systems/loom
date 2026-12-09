@@ -7,6 +7,7 @@
 # nothing, and a malformed byte draws as U+FFFD.
 
 use std.types.bool.bool;
+#[testing]
 use std.types.bool.false;
 use std.types.error.err;
 use std.types.result.res;
@@ -17,6 +18,7 @@ use loom.core.geom;
 use loom.core.lines;
 use loom.core.width;
 use allo: std.allocator;
+#[testing]
 use std.allocator.page;
 use std.text.utf8;
 
