@@ -101,9 +101,9 @@ Add it to a mach project:
 mach dep add . loom --git https://github.com/briar-systems/loom
 ```
 
-The static library builds for Linux, macOS and Windows, and for targets with
-no terminal (freestanding, UEFI, WASI), where `supported` reports that there
-is no backend.
+loom runs on Linux, macOS and Windows, on x86_64 and aarch64. The static
+library also builds for WASI, which has no terminal, where `supported` reports
+that there is no backend.
 
 
 ## The demo
