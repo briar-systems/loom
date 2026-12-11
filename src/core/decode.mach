@@ -28,10 +28,10 @@ use std.allocator.page;
 use vec: std.collections.vector;
 use std.text.utf8;
 
-pub val CAP: usize = 4096; # bytes of undecoded input held
+pub val CAP: usize = 4096;  # bytes of undecoded input held
 
-val SEQ_MAX:   usize = 64; # bytes a sequence may run before it is dropped as garbage
-val PASTE_END: usize = 6; # the bytes of ESC [ 2 0 1 ~
+val SEQ_MAX:   usize = 64;  # bytes a sequence may run before it is dropped as garbage
+val PASTE_END: usize = 6;   # the bytes of ESC [ 2 0 1 ~
 
 # one decoded event
 # ---
@@ -150,7 +150,7 @@ fun mods_of(p: u32) u8 {
     if ((m & 1) != 0) { r = r | io.MOD_SHIFT; }
     if ((m & 2) != 0) { r = r | io.MOD_ALT; }
     if ((m & 4) != 0) { r = r | io.MOD_CTRL; }
-    if ((m & 8) != 0) { r = r | io.MOD_ALT; } # meta, which a terminal sends for alt too
+    if ((m & 8) != 0) { r = r | io.MOD_ALT; }  # meta, which a terminal sends for alt too
 
     ret r;
 }

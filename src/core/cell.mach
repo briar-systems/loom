@@ -20,7 +20,7 @@ pub val UNDERLINE: u8 = 8;
 pub val REVERSE:   u8 = 16;
 pub val STRIKE:    u8 = 32;
 
-pub val GLYPH: usize = 16; # bytes of utf-8 a cell's cluster holds, the marks past it dropped
+pub val GLYPH: usize = 16;  # bytes of utf-8 a cell's cluster holds, the marks past it dropped
 
 # how a cell is drawn
 # ---

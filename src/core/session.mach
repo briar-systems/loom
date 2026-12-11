@@ -41,8 +41,8 @@ $if (capability.HAS_TERMINAL) {
     use std.terminal;
 }
 
-pub val ESC_MS:   i64   = 25; # milliseconds an ESC waits for the rest of a sequence
-pub val READ_CAP: usize = 1024; # bytes read from the terminal at a time
+pub val ESC_MS:   i64   = 25;    # milliseconds an ESC waits for the rest of a sequence
+pub val READ_CAP: usize = 1024;  # bytes read from the terminal at a time
 
 # why a terminal cannot host a session
 # ---

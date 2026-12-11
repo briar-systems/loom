@@ -2,7 +2,7 @@
 #
 # each table is sorted pairs of first and last code point, inclusive.
 
-pub val UNICODE: [_]u8 = "16.0.0"; # the unicode version the tables follow
+pub val UNICODE: [_]u8 = "16.0.0";  # the unicode version the tables follow
 
 # code points that take no cell: nonspacing and enclosing marks, format
 # characters and the hangul jamo that join the syllable before them
