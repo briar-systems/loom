@@ -32,7 +32,7 @@ pub val KEY_PAGE_UP:   u32 = 0x11000B;
 pub val KEY_PAGE_DOWN: u32 = 0x11000C;
 pub val KEY_INSERT:    u32 = 0x11000D;
 pub val KEY_DELETE:    u32 = 0x11000E;
-pub val KEY_F1:        u32 = 0x110011; # F2 to F12 follow it in order
+pub val KEY_F1:        u32 = 0x110011;  # F2 to F12 follow it in order
 
 # one key press
 # ---

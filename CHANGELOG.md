@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-11
+
+### Changed
+
+- The compiler range is `^8`, and dependencies are pinned in `mach.toml` (mach#5311).
+
 ## [0.1.2] - 2026-12-11
 
 ### Changed

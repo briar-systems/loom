@@ -79,16 +79,16 @@ pub fun text(s: *u8, n: usize) i32 {
 
 test of__ascii_wide_and_zero {
     if (of('a') != 1)     { ret 1; }
-    if (of(0x4E2D) != 2)  { ret 2; } # 中
-    if (of(0xFF21) != 2)  { ret 3; } # fullwidth A
-    if (of(0x1F600) != 2) { ret 4; } # emoji
-    if (of(0x0301) != 0)  { ret 5; } # combining acute
-    if (of(0x200D) != 0)  { ret 6; } # zero width joiner
-    if (of(0x1160) != 0)  { ret 7; } # hangul medial
-    if (of(0xAC00) != 2)  { ret 8; } # hangul syllable
-    if (of(0x00E9) != 1)  { ret 9; } # é
+    if (of(0x4E2D) != 2)  { ret 2; }  # 中
+    if (of(0xFF21) != 2)  { ret 3; }  # fullwidth A
+    if (of(0x1F600) != 2) { ret 4; }  # emoji
+    if (of(0x0301) != 0)  { ret 5; }  # combining acute
+    if (of(0x200D) != 0)  { ret 6; }  # zero width joiner
+    if (of(0x1160) != 0)  { ret 7; }  # hangul medial
+    if (of(0xAC00) != 2)  { ret 8; }  # hangul syllable
+    if (of(0x00E9) != 1)  { ret 9; }  # é
     if (of(0x07) != 0)    { ret 10; }
-    if (of(0x00AD) != 1)  { ret 11; } # soft hyphen
+    if (of(0x00AD) != 1)  { ret 11; }  # soft hyphen
 }
 
 test text__sums_the_cells {
