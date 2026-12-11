@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-11
+
+### Changed
+
+- The compiler range admits mach 8: `mach = ">=7.17.0, <9"`.
+- The std dependency moves to 10.8.3, the first std release that admits mach 8.
+
 ## [0.1.1] - 2026-12-09
 
 ### Fixed
