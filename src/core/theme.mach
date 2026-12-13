@@ -91,6 +91,38 @@ pub fun muted(t: *Theme) cell.Style {
     ret cell.style(t.muted, t.background, 0);
 }
 
+# what a piece of text is, which a theme gives a color
+# ---
+# text:    body text
+# muted:   quiet, of less account
+# accent:  the one in use or in question
+# success: gone well, or added
+# warning: wants attention
+# danger:  gone wrong, or removed
+pub tag Tone: u8 {
+    text;
+    muted;
+    accent;
+    success;
+    warning;
+    danger;
+}
+
+# text of a tone
+# ---
+# t:    the theme
+# tone: what the text is
+# ret:  the style
+pub fun toned(t: *Theme, tone: Tone) cell.Style {
+    var c: color.Color = t.text;
+    if (sel tone.muted)   { c = t.muted; }
+    or (sel tone.accent)  { c = t.primary; }
+    or (sel tone.success) { c = t.success; }
+    or (sel tone.warning) { c = t.warning; }
+    or (sel tone.danger)  { c = t.danger; }
+    ret cell.style(c, t.background, 0);
+}
+
 # a title over a box
 # ---
 # t:       the theme

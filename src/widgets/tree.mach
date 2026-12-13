@@ -28,6 +28,7 @@ use loom.core.io;
 #[testing]
 use loom.core.layout;
 use loom.core.state;
+use th: loom.core.theme;
 use loom.core.ui;
 #[testing]
 use loom.widgets.paint;
@@ -40,10 +41,12 @@ use allo: std.allocator;
 # key:   the node's key, unique in the tree and never 0, the root's
 # label: the text shown
 # leaf:  it has no children
+# tone:  what the node is, for its color where it is not the selection
 pub rec Node {
     key:   u64;
     label: str;
     leaf:  bool;
+    tone:  th.Tone;
 }
 
 # the data a tree reads, through two calls on the caller's own value
@@ -155,8 +158,11 @@ fun draw_row(w: *Walk, n: Node, depth: i32, open: bool) {
         if (!n.leaf) { set_open(u, w.tid, n.key, !open); }
     }
 
-    val st: cell.Style = rows.style(u, r, @w.chosen);
-    val x:  i32        = r.rect.x + 1 + depth * 2;
+    var st: cell.Style = rows.style(u, r, @w.chosen);
+    # the tone shows wherever the accent of a focused selection is not over it
+    if (@w.chosen != r.index) { st = th.toned(?u.theme, n.tone); }
+    or (!r.focused)           { st.fg = th.toned(?u.theme, n.tone).fg; }
+    val x: i32 = r.rect.x + 1 + depth * 2;
     if (!n.leaf) {
         var mark: u32 = u.theme.lines.closed;
         if (open) { mark = u.theme.lines.open; }
