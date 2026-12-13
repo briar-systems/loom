@@ -45,10 +45,12 @@ val STEM: usize = 128;
 # data: the bytes
 # len:  bytes used
 # cap:  bytes of room, the zero byte counted
+# all:  the field selects the whole text when it next draws, as select_all asks
 pub rec Text {
     data: *u8;
     len:  usize;
     cap:  usize;
+    all:  bool;
 }
 
 # a text over a caller's buffer, holding the str it starts with
@@ -58,7 +60,7 @@ pub rec Text {
 # s:    the starting text, or nil, cut to fit
 # ret:  the text
 pub fun text(data: *u8, cap: usize, s: str) Text {
-    var t: Text = Text{data: data, len: 0, cap: cap};
+    var t: Text = Text{data: data, len: 0, cap: cap, all: false};
     if (cap > 0)  { data[0] = 0; }
     if (s != nil) { set(?t, s, str_len(s)); }
 
@@ -76,9 +78,15 @@ pub rec Complete {
     item:  fun(ptr, *u8, usize, usize) str;
 }
 
+# have a text's field select all of it, so typing replaces what it starts with
+pub fun select_all(t: *Text) {
+    t.all = true;
+}
+
 # what a field keeps between frames
 # ---
 # caret:   the caret's byte offset
+# mark:    where the selection ends that the caret started, the caret itself for none
 # first:   the byte offset of the first byte shown
 # turn:    the candidate tab shows next while cycling
 # cycling: tab is cycling through candidates
@@ -87,6 +95,7 @@ pub rec Complete {
 # stem:    the text the candidates are for while cycling
 rec Kept {
     caret:   usize;
+    mark:    usize;
     first:   usize;
     turn:    usize;
     cycling: bool;
@@ -287,28 +296,67 @@ fun edit(t: *Text, k: *Kept, c: *Complete, ky: io.Key, rs: *ui.Response) bool {
 
     if (ky.code == io.KEY_TAB && ky.mods == 0) {
         val did: bool = complete(t, k, c);
-        if (did) { rs.changed = true; }
+        if (did) {
+            rs.changed = true;
+            k.mark     = k.caret;
+        }
         ret did;
     }
     k.cycling = false;
 
+    # a move with shift held leaves the mark where it is, so the selection grows from it
+    val moves: bool = ky.code == io.KEY_LEFT || ky.code == io.KEY_RIGHT || ky.code == io.KEY_HOME || ky.code == io.KEY_END;
+    if (moves && (ky.mods & io.MOD_SHIFT) != 0 && (ky.mods & ~(io.MOD_SHIFT | io.MOD_CTRL)) == 0) {
+        val words: bool = (ky.mods & io.MOD_CTRL) != 0;
+        if (ky.code == io.KEY_HOME)          { k.caret = 0; }
+        or (ky.code == io.KEY_END)           { k.caret = t.len; }
+        or (ky.code == io.KEY_LEFT && words) { k.caret = word_left(t, k.caret); }
+        or (ky.code == io.KEY_LEFT)          { k.caret = prev_cp(t, k.caret); }
+        or (words)                           { k.caret = word_right(t, k.caret); }
+        or                                   { k.caret = next_cp(t, k.caret); }
+        ret true;
+    }
+    if (ctrl && ky.code == 'a') {
+        k.mark  = 0;
+        k.caret = t.len;
+        ret true;
+    }
+
+    val lo:   usize = sel_lo(k);
+    val hi:   usize = sel_hi(k);
+    val held: bool  = lo != hi;
     if (io.is_text(ky)) {
+        # typing replaces what is selected
         var enc: [4]u8;
         val n:   usize = utf8.encode(ky.code, ?enc[0], 4);
-        if (n > 0 && insert(t, k.caret, ?enc[0], n)) { k.caret = k.caret + n; }
+        if (n > 0) {
+            remove(t, lo, hi);
+            k.caret = lo;
+            if (insert(t, k.caret, ?enc[0], n)) { k.caret = k.caret + n; }
+        }
     }
-    or (ky.code == io.KEY_ENTER && ky.mods == 0) { rs.activated = true; }
-    or (ky.code == io.KEY_BACKSPACE && ky.mods == 0) {
-        val lo: usize = prev_cp(t, k.caret);
-        remove(t, lo, k.caret);
+    or (ky.code == io.KEY_ENTER && ky.mods == 0) {
+        rs.activated = true;
+        ret true;
+    }
+    or (held && (ky.code == io.KEY_BACKSPACE || ky.code == io.KEY_DELETE)) {
+        remove(t, lo, hi);
         k.caret = lo;
     }
-    or (ky.code == io.KEY_DELETE || ctrl && ky.code == 'd')                { remove(t, k.caret, next_cp(t, k.caret)); }
+    or (ky.code == io.KEY_BACKSPACE && ky.mods == 0) {
+        val from: usize = prev_cp(t, k.caret);
+        remove(t, from, k.caret);
+        k.caret = from;
+    }
+    or (ky.code == io.KEY_DELETE || ctrl && ky.code == 'd') { remove(t, k.caret, next_cp(t, k.caret)); }
+    # a plain step out of a selection lands on the end it steps toward
+    or (held && ky.code == io.KEY_LEFT && ky.mods == 0)                    { k.caret = lo; }
+    or (held && ky.code == io.KEY_RIGHT && ky.mods == 0)                   { k.caret = hi; }
     or (ky.code == io.KEY_LEFT && ky.mods == 0 || ctrl && ky.code == 'b')  { k.caret = prev_cp(t, k.caret); }
     or (ky.code == io.KEY_RIGHT && ky.mods == 0 || ctrl && ky.code == 'f') { k.caret = next_cp(t, k.caret); }
     or (ky.code == io.KEY_LEFT && ctrl)                                    { k.caret = word_left(t, k.caret); }
     or (ky.code == io.KEY_RIGHT && ctrl)                                   { k.caret = word_right(t, k.caret); }
-    or (ky.code == io.KEY_HOME || ctrl && ky.code == 'a')                  { k.caret = 0; }
+    or (ky.code == io.KEY_HOME)                                            { k.caret = 0; }
     or (ky.code == io.KEY_END || ctrl && ky.code == 'e')                   { k.caret = t.len; }
     or (ctrl && ky.code == 'u') {
         remove(t, 0, k.caret);
@@ -316,21 +364,48 @@ fun edit(t: *Text, k: *Kept, c: *Complete, ky: io.Key, rs: *ui.Response) bool {
     }
     or (ctrl && ky.code == 'k') { remove(t, k.caret, t.len); }
     or (ctrl && ky.code == 'w' || ky.code == io.KEY_BACKSPACE && ky.mods == io.MOD_ALT) {
-        val lo: usize = word_left(t, k.caret);
-        remove(t, lo, k.caret);
-        k.caret = lo;
+        val from: usize = word_left(t, k.caret);
+        remove(t, from, k.caret);
+        k.caret = from;
     }
     or { ret false; }
 
+    k.mark = k.caret;
     if (t.len != was) { rs.changed = true; }
 
     ret true;
 }
 
+# where a field's selection starts
+fun sel_lo(k: *Kept) usize {
+    if (k.mark < k.caret) { ret k.mark; }
+
+    ret k.caret;
+}
+
+# where a field's selection ends
+fun sel_hi(k: *Kept) usize {
+    if (k.mark > k.caret) { ret k.mark; }
+
+    ret k.caret;
+}
+
+# the byte offset of the character drawn at a column
+fun offset_at(t: *Text, k: *Kept, area: geom.Rect, x: i32) usize {
+    var at: usize = k.first;
+    if (at > t.len) { at = t.len; }
+    for (at < t.len && area.x + width.text(?t.data[k.first], next_cp(t, at) - k.first) <= x) { at = next_cp(t, at); }
+
+    ret at;
+}
+
 # insert a paste at the caret, its line breaks and other controls dropped
 fun paste(t: *Text, k: *Kept, s: *u8, n: usize) bool {
-    var did: bool  = false;
+    var did: bool  = sel_lo(k) != sel_hi(k);
     var i:   usize = 0;
+    remove(t, sel_lo(k), sel_hi(k));
+    k.caret = sel_lo(k);
+    k.mark  = k.caret;
     for (i < n) {
         val b: u8 = s[i];
         if (b >= 0x20 && b != 0x7F && insert(t, k.caret, ?s[i], 1)) {
@@ -339,6 +414,7 @@ fun paste(t: *Text, k: *Kept, s: *u8, n: usize) bool {
         }
         i = i + 1;
     }
+    k.mark = k.caret;
 
     ret did;
 }
@@ -358,17 +434,34 @@ pub fun field(u: *ui.Ui, key: str, t: *Text, hint: str, c: *Complete) ui.Respons
     val k:    *Kept       = ui.get[Kept](u, id);
     if (!k.seeded) {
         k.caret  = t.len;
+        k.mark   = t.len;
         k.seeded = true;
     }
+    if (t.all) {
+        k.mark  = 0;
+        k.caret = t.len;
+        t.all   = false;
+    }
     if (k.caret > t.len) { k.caret = t.len; }
+    if (k.mark > t.len)  { k.mark = t.len; }
 
-    # a press puts the caret at the character under it
+    # a press puts the caret at the character under it, a second selects everything, and
+    # a drag from it selects what it passes over
     val m: *io.Mouse = ui.pressed(u, area, io.BUTTON_LEFT);
     if (m != nil) {
-        var at: usize = geom.min(k.first::i32, t.len::i32)::usize;
-        for (at < t.len && area.x + width.text(?t.data[k.first], next_cp(t, at) - k.first) <= m.x) { at = next_cp(t, at); }
-        k.caret   = at;
+        k.caret = offset_at(t, k, area, m.x);
+        if ((m.mods & io.MOD_SHIFT) == 0) { k.mark = k.caret; }
+        if (m.clicks >= 2) {
+            k.mark  = 0;
+            k.caret = t.len;
+        }
         k.cycling = false;
+        ui.capture(u, id);
+    }
+    for {
+        val g: *io.Mouse = ui.drag(u, id);
+        if (g == nil)         { brk; }
+        if (g.act == io.MOVE) { k.caret = offset_at(t, k, area, g.x); }
     }
 
     if (rs.focused && ui.active(u)) {
@@ -406,7 +499,15 @@ fun draw(u: *ui.Ui, area: geom.Rect, t: *Text, k: *Kept, hint: str, c: *Complete
 
     val faint: cell.Style = cell.style(u.theme.muted, st.bg, st.attrs);
     val end:   i32        = area.x + area.w;
-    val x:     i32        = buffer.text_to(?u.buf, area.x, area.y, ?t.data[k.first], t.len - k.first, st, end);
+    # the text in three runs: before the selection, the selection, and after it
+    var lo: usize = sel_lo(k);
+    var hi: usize = sel_hi(k);
+    if (!focused)     { hi = lo; }
+    if (lo < k.first) { lo = k.first; }
+    if (hi < lo)      { hi = lo; }
+    var x: i32 = buffer.text_to(?u.buf, area.x, area.y, ?t.data[k.first], lo - k.first, st, end);
+    x = buffer.text_to(?u.buf, x, area.y, ?t.data[lo], hi - lo, th.selected(?u.theme, true), end);
+    x = buffer.text_to(?u.buf, x, area.y, ?t.data[hi], t.len - hi, st, end);
     if (t.len == 0 && hint != nil) { ui.print_in(u, area, hint, faint); }
 
     # the rest of the first candidate, faint, while the caret is at the end
@@ -507,7 +608,7 @@ test field__edits_and_completes {
     val typed: ui.Response = frame(?u, ?t, ?ks[0], 4);
     if (!typed.changed || !holds(?t, "aXb")) { ret 3; }
 
-    ks[0] = io.Key{code: 'a', mods: io.MOD_CTRL};
+    ks[0] = paint.press(io.KEY_HOME);
     ks[1] = io.Key{code: 'k', mods: io.MOD_CTRL};
     frame(?u, ?t, ?ks[0], 2);
     if (t.len != 0) { ret 4; }
@@ -526,6 +627,45 @@ test field__edits_and_completes {
     ks[0] = paint.press(io.KEY_ENTER);
     val done: ui.Response = frame(?u, ?t, ?ks[0], 1);
     if (!done.activated) { ret 8; }
+
+    ui.free(?u);
+}
+
+test field__selects_and_replaces {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var data: [32]u8;
+    var t:    Text = text(?data[0], 32, "hello");
+    var ks:   [4]io.Key;
+    frame(?u, ?t, ?ks[0], 0);
+
+    # shift and a move select, and what is typed replaces the selection
+    ks[0] = io.Key{code: io.KEY_LEFT, mods: io.MOD_SHIFT};
+    ks[1] = io.Key{code: io.KEY_LEFT, mods: io.MOD_SHIFT};
+    ks[2] = paint.press('p');
+    frame(?u, ?t, ?ks[0], 3);
+    if (!holds(?t, "help")) { ret 2; }
+
+    # everything selected goes with one backspace
+    ks[0] = io.Key{code: 'a', mods: io.MOD_CTRL};
+    ks[1] = paint.press(io.KEY_BACKSPACE);
+    val cut: ui.Response = frame(?u, ?t, ?ks[0], 2);
+    if (t.len != 0 || !cut.changed) { ret 3; }
+
+    # a text asked to be selected is replaced by the first key, and a plain move lets go of it
+    set(?t, "old", 3);
+    select_all(?t);
+    ks[0] = paint.press('n');
+    frame(?u, ?t, ?ks[0], 1);
+    if (!holds(?t, "n")) { ret 4; }
+    set(?t, "keep", 4);
+    select_all(?t);
+    ks[0] = paint.press(io.KEY_RIGHT);
+    ks[1] = paint.press('!');
+    frame(?u, ?t, ?ks[0], 2);
+    if (!holds(?t, "keep!")) { ret 5; }
 
     ui.free(?u);
 }
