@@ -1,4 +1,4 @@
-# the input decoder: terminal bytes in, key presses and pastes out
+# the input decoder: terminal bytes in, key presses, pointer events and pastes out
 #
 # a terminal sends a key as utf-8, a control byte, or an escape sequence: CSI
 # (ESC [) and SS3 (ESC O) for the arrows, home and end, page up and down,
@@ -6,6 +6,8 @@
 # the linux console's ESC [ [ A for F1, and CSI u for keys a terminal reports
 # that way. ESC before a key is alt held with it. a bracketed paste arrives
 # between CSI 200 ~ and CSI 201 ~ and is collected whole, never read as keys.
+# the pointer arrives in the SGR encoding, CSI < button ; column ; row and a
+# final M for a press or a move and m for a release.
 #
 # bytes are fed as they are read and events taken one at a time. a read can
 # end inside a sequence or a character, so next waits for the rest. an ESC on
@@ -37,9 +39,11 @@ val PASTE_END: usize = 6;   # the bytes of ESC [ 2 0 1 ~
 # ---
 # key:   a key press
 # paste: a bracketed paste ended, its text appended to the decoder's paste
+# mouse: a pointer event, its clicks left for the host to count
 pub tag Event: u8 {
     key: io.Key;
     paste;
+    mouse: io.Mouse;
 }
 
 # what one look at the pending bytes found
@@ -199,6 +203,38 @@ fun plain(d: *Decoder, at: usize, mods: u8, idle: bool) Step {
     ret key(cp, mods);
 }
 
+# the pointer event of an SGR mouse report: CSI < code ; column ; row, M or m
+# ---
+# final: the final byte, m for a release
+# p:     the parameters, n of them
+# n:     how many
+# ret:   the step, skip for a report cut short
+fun sgr_mouse(final: u8, p: *u32, n: usize) Step {
+    if (n < 3 || (final != 'M' && final != 'm')) { ret Step.skip{}; }
+
+    val code: u32 = p[0];
+    var m:    io.Mouse;
+    m.button = (code & 3)::u8;
+    m.x      = p[1]::i32 - 1;
+    m.y      = p[2]::i32 - 1;
+    if ((code & 4) != 0)  { m.mods = m.mods | io.MOD_SHIFT; }
+    if ((code & 8) != 0)  { m.mods = m.mods | io.MOD_ALT; }
+    if ((code & 16) != 0) { m.mods = m.mods | io.MOD_CTRL; }
+
+    if ((code & 64) != 0) {
+        # the wheel: up and down, a sideways turn dropped
+        if (m.button > 1) { ret Step.skip{}; }
+        m.act = io.WHEEL_UP;
+        if (m.button == 1) { m.act = io.WHEEL_DOWN; }
+        m.button = io.BUTTON_NONE;
+    }
+    or ((code & 32) != 0) { m.act = io.MOVE; }
+    or (final == 'm')     { m.act = io.RELEASE; }
+    or                    { m.act = io.PRESS; }
+
+    ret Step.event{Event.mouse{m}};
+}
+
 # the key of a CSI sequence's final byte and parameters
 # ---
 # final: the final byte
@@ -268,22 +304,26 @@ fun csi(d: *Decoder, idle: bool) Step {
 
     var p:       [4]u32;
     var n:       usize = 0;
-    var private: bool  = false;
+    var private: u8    = 0;
+    var sub:     bool  = false;
     var i:       usize = 2;
     for (i < d.len) {
         val b: u8 = d.buf[i];
         if (b >= 0x40 && b <= 0x7E) {
             consume(d, i + 1);
-            if (private) { ret Step.skip{}; }
+            if (private == '<') { ret sgr_mouse(b, ?p[0], n); }
+            if (private != 0)   { ret Step.skip{}; }
             ret csi_key(b, ?p[0], n);
         }
 
-        # parameters: digits, ; between them, : sub-parameters and private markers
+        # parameters: digits, ; between them, : before a sub-parameter, which is dropped, and private markers
         if (b >= '0' && b <= '9') {
-            if (n == 0)                      { n = 1; }
-            if (n <= 4 && p[n - 1] < 100000) { p[n - 1] = p[n - 1] * 10 + (b - '0')::u32; }
+            if (n == 0)                              { n = 1; }
+            if (!sub && n <= 4 && p[n - 1] < 100000) { p[n - 1] = p[n - 1] * 10 + (b - '0')::u32; }
         }
+        or (b == ':') { sub = true; }
         or (b == ';') {
+            sub = false;
             if (n == 0) { n = 1; }
             if (n < 4) {
                 p[n] = 0;
@@ -291,7 +331,7 @@ fun csi(d: *Decoder, idle: bool) Step {
             }
             or { n = 5; }
         }
-        or (b >= 0x3C && b <= 0x3F) { private = true; }
+        or (b >= 0x3C && b <= 0x3F) { private = b; }
         or (b < 0x20 || b > 0x3F) {
             # not a sequence: drop what was read of it
             consume(d, i);
@@ -532,6 +572,33 @@ test next__bracketed_paste_across_reads {
     if (!sel p.event)                                                          { ret 3; }
     if (d.paste.len != 4 || d.paste.data[2] != '\n' || d.paste.data[3] != 'c') { ret 4; }
     if (!is_key(?d, false, 'z', 0))                                            { ret 5; }
+
+    free(?d);
+}
+
+test next__sgr_mouse_presses_moves_releases_and_wheel {
+    var a: allo.Allocator;
+    var d: Decoder;
+    val s: [_]u8 = "\x1b[<0;5;3M\x1b[<32;6;3M\x1b[<0;6;3m\x1b[<18;1;1M\x1b[<65;9;9M\x1b[<35;2;2Mx";
+    if (!fed(?d, ?a, ?s[0], $length_of(s))) { ret 1; }
+
+    var got: [6]io.Mouse;
+    var i:   usize = 0;
+    for (i < 6) {
+        val st: Step = next(?d, false);
+        if (!sel st.event) { ret 2; }
+        val e: Event = st.event;
+        if (!sel e.mouse) { ret 3; }
+        got[i] = e.mouse;
+        i      = i + 1;
+    }
+    if (got[0].act != io.PRESS || got[0].button != io.BUTTON_LEFT || got[0].x != 4 || got[0].y != 2) { ret 4; }
+    if (got[1].act != io.MOVE || got[1].button != io.BUTTON_LEFT || got[1].x != 5)                   { ret 5; }
+    if (got[2].act != io.RELEASE || got[2].x != 5)                                                   { ret 6; }
+    if (got[3].act != io.PRESS || got[3].button != io.BUTTON_RIGHT || got[3].mods != io.MOD_CTRL)    { ret 7; }
+    if (got[4].act != io.WHEEL_DOWN || got[4].button != io.BUTTON_NONE || got[4].x != 8)             { ret 8; }
+    if (got[5].act != io.MOVE || got[5].button != io.BUTTON_NONE)                                    { ret 9; }
+    if (!is_key(?d, false, 'x', 0))                                                                  { ret 10; }
 
     free(?d);
 }

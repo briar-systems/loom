@@ -362,6 +362,15 @@ pub fun field(u: *ui.Ui, key: str, t: *Text, hint: str, c: *Complete) ui.Respons
     }
     if (k.caret > t.len) { k.caret = t.len; }
 
+    # a press puts the caret at the character under it
+    val m: *io.Mouse = ui.pressed(u, area, io.BUTTON_LEFT);
+    if (m != nil) {
+        var at: usize = geom.min(k.first::i32, t.len::i32)::usize;
+        for (at < t.len && area.x + width.text(?t.data[k.first], next_cp(t, at) - k.first) <= m.x) { at = next_cp(t, at); }
+        k.caret   = at;
+        k.cycling = false;
+    }
+
     if (rs.focused && ui.active(u)) {
         ui.typing(u);
         var i: usize = 0;

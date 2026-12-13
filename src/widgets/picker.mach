@@ -193,7 +193,7 @@ fun popup(u: *ui.Ui, key: str, title: str, options: *str, n: usize, choice: *usi
     rows.apply(u, ?r, ?k.row);
     var chosen: usize = n;
     if (keyed && ui.take(u, io.KEY_ENTER)) { chosen = option_at(options, n, k, k.row); }
-    val gone: bool = keyed && modal.dismissed(u);
+    val gone: bool = (keyed && modal.dismissed(u)) || modal.outside(u, m);
 
     var row: usize = 0;
     i = 0;
@@ -201,7 +201,8 @@ fun popup(u: *ui.Ui, key: str, title: str, options: *str, n: usize, choice: *usi
         if (matches(options[i], ?k.filter[0], k.len)) {
             if (row >= r.first && row < r.last) {
                 rows.next(u, ?r);
-                rows.select(u, ?r, ?k.row);
+                val picked: ui.Response = rows.select(u, ?r, ?k.row);
+                if (picked.clicked) { chosen = i; }
                 val rr: geom.Rect = geom.pad(r.rect, geom.Edges{top: 0, right: 1, bottom: 0, left: 1});
                 ui.print_in(u, rr, options[i], rows.style(u, ?r, k.row));
             }

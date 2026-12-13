@@ -4,8 +4,9 @@
 # frame, and any other host may fill one itself: from a test, a recording or a
 # terminal of its own. keys are decoded presses, a character as its code point
 # and every other key as a KEY_ code above the last code point, so the two
-# never collide. the Output says where the cursor belongs and whether another
-# frame is wanted at once.
+# never collide. the pointer arrives as events too: a press, a release, a move
+# and a turn of the wheel, each at a cell. the Output says where the cursor
+# belongs and whether another frame is wanted at once.
 
 use std.types.bool.bool;
 use std.types.size.usize;
@@ -43,12 +44,46 @@ pub rec Key {
     mods: u8;
 }
 
+# what a pointer event is
+pub def Act: u8;
+pub val PRESS:      Act = 0;  # a button went down
+pub val RELEASE:    Act = 1;  # a button came up
+pub val MOVE:       Act = 2;  # the pointer moved, a button held or not
+pub val WHEEL_UP:   Act = 3;  # the wheel turned one step away from the user
+pub val WHEEL_DOWN: Act = 4;  # the wheel turned one step toward the user
+
+# pointer buttons, for Mouse.button
+pub val BUTTON_LEFT:   u8 = 0;
+pub val BUTTON_MIDDLE: u8 = 1;
+pub val BUTTON_RIGHT:  u8 = 2;
+pub val BUTTON_NONE:   u8 = 3;  # no button: a move with none held, or the wheel
+
+# one pointer event
+# ---
+# act:    what happened
+# button: the button pressed, released or held through a move, BUTTON_NONE for none
+# mods:   modifiers held, MOD_ bits
+# clicks: on a press, which in a run of presses of one button on one cell it is: 1, then 2
+#         for a double click and 3 for a triple, as the host counts them
+# x:      the column it happened at
+# y:      the row it happened at
+pub rec Mouse {
+    act:    Act;
+    button: u8;
+    mods:   u8;
+    clicks: u8;
+    x:      i32;
+    y:      i32;
+}
+
 # what the host gathered since the last frame
 # ---
 # keys:   key presses in order, nkeys of them
 # nkeys:  how many keys
 # paste:  text pasted since the last frame, npaste bytes of utf-8, or nil
 # npaste: how many bytes of paste
+# mouse:  pointer events in order, nmouse of them
+# nmouse: how many pointer events
 # cols:   the terminal's columns now
 # rows:   the terminal's rows now
 pub rec Input {
@@ -56,6 +91,8 @@ pub rec Input {
     nkeys:  usize;
     paste:  *u8;
     npaste: usize;
+    mouse:  *Mouse;
+    nmouse: usize;
     cols:   i32;
     rows:   i32;
 }

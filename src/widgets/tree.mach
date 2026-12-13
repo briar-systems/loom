@@ -11,7 +11,8 @@
 # closes it or steps out to its parent, and enter opens or closes a group and
 # activates a leaf. right on a leaf and left on a closed node at the top have
 # nothing to do in the tree and are left untaken, so a host moves between its
-# panes on them as a file browser does.
+# panes on them as a file browser does. a press on a row selects its node and
+# opens or closes a group, and a double click on a leaf activates it.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -118,6 +119,8 @@ val NONE: usize = 0 - 1;
 # draw:   the view to draw into, nil while counting
 # chosen: the selection's row, for drawing
 # seen:   the selection was drawn and its view holds the focus
+# picked: the key of the node a press landed on, 0 for none
+# twice:  the press was the second of a double click on a leaf
 rec Walk {
     u:      *ui.Ui;
     src:    *Source;
@@ -133,6 +136,8 @@ rec Walk {
     draw:   *rows.Rows;
     chosen: *usize;
     seen:   bool;
+    picked: u64;
+    twice:  bool;
 }
 
 # draw one row of the tree: indent, open marker and label
@@ -144,6 +149,11 @@ fun draw_row(w: *Walk, n: Node, depth: i32, open: bool) {
     rows.next(u, r);
     val rs: ui.Response = rows.select(u, r, w.chosen);
     if (rs.focused) { w.seen = true; }
+    if (rs.clicked) {
+        w.picked = n.key;
+        w.twice  = n.leaf && rs.activated;
+        if (!n.leaf) { set_open(u, w.tid, n.key, !open); }
+    }
 
     val st: cell.Style = rows.style(u, r, @w.chosen);
     val x:  i32        = r.rect.x + 1 + depth * 2;
@@ -281,7 +291,8 @@ fun pending(u: *ui.Ui) bool {
 # src:      the data
 # selected: the selected node's key, 0 for none
 # h:        the viewport's height
-# ret:      the response: changed when the selection moved, activated on enter over a leaf
+# ret:      the response: changed when the selection moved, activated on enter or a double
+#           click over a leaf, clicked when a press landed on a node
 pub fun view(u: *ui.Ui, key: str, src: *Source, selected: *u64, h: ui.Size) ui.Response {
     val tid: u64 = ui.id(u, key);
 
@@ -313,6 +324,13 @@ pub fun view(u: *ui.Ui, key: str, src: *Source, selected: *u64, h: ui.Size) ui.R
     d.chosen = ?at;
     walk(?d, 0, 0);
     rows.end(u, ?r);
+
+    if (d.picked != 0) {
+        out.clicked   = true;
+        out.changed   = out.changed || d.picked != @selected;
+        out.activated = out.activated || d.twice;
+        @selected     = d.picked;
+    }
 
     out.rect    = r.area;
     out.focused = r.focused;
@@ -414,6 +432,34 @@ test tree__right_on_a_leaf_and_left_at_the_top_are_left_for_the_host {
     if (!left_for_host(?u, io.KEY_LEFT, ?chosen)) { ret 3; }
     if (left_for_host(?u, io.KEY_RIGHT, ?chosen)) { ret 4; }
     if (!is_open(?u, ui.id(?u, "t"), 1))          { ret 5; }
+
+    ui.free(?u);
+}
+
+test tree__a_press_selects_toggles_a_group_and_a_double_click_activates_a_leaf {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var src:    Source = Source{self: nil, count: kids, child: kid};
+    var chosen: u64    = 0;
+    frame(?u, 0, ?chosen);
+
+    # a press on the group selects and opens it
+    var ms: [1]io.Mouse;
+    ms[0] = ui.point(io.PRESS, io.BUTTON_LEFT, 4, 0);
+    ui.begin(?u, ui.pointed(?ms[0], 1));
+    val g: ui.Response = view(?u, "t", ?src, ?chosen, layout.cells(6));
+    ui.end(?u);
+    if (!g.clicked || !g.changed || g.activated || chosen != 1 || !is_open(?u, g.id, 1)) { ret 2; }
+
+    # the second press of a double click on a leaf activates it
+    ms[0]        = ui.point(io.PRESS, io.BUTTON_LEFT, 6, 2);
+    ms[0].clicks = 2;
+    ui.begin(?u, ui.pointed(?ms[0], 1));
+    val l: ui.Response = view(?u, "t", ?src, ?chosen, layout.cells(6));
+    ui.end(?u);
+    if (!l.clicked || !l.activated || chosen != 11) { ret 3; }
 
     ui.free(?u);
 }

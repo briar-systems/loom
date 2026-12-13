@@ -5,7 +5,9 @@
 # pins each row's rect in the layout, so a widget drawn after it lands in the
 # row. select is the shared single-selection model: it highlights the row and,
 # while the viewport holds the focus, moves the selection on the arrows, page
-# keys, home and end, scrolling it into view. the view is one tab stop.
+# keys, home and end, scrolling it into view. the view is one tab stop. the
+# wheel scrolls the viewport, a press on a row selects it and a double click
+# activates it.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -22,6 +24,8 @@ use loom.core.ui;
 use loom.widgets.paint;
 #[testing]
 use allo: std.allocator;
+
+pub val WHEEL: usize = 3;  # rows one step of the wheel scrolls
 
 # an open rows view
 # ---
@@ -107,6 +111,13 @@ pub fun begin_id(u: *ui.Ui, id: u64, count: usize, h: ui.Size) Rows {
     val rows: usize = geom.max(r.area.h, 0)::usize;
     var most: usize = 0;
     if (count > rows) { most = count - rows; }
+    val turn: i32 = ui.wheel(u, r.area);
+    if (turn < 0) {
+        val up: usize = (0 - turn)::usize * WHEEL;
+        if (k.off > up) { k.off = k.off - up; }
+        or              { k.off = 0; }
+    }
+    if (turn > 0)     { k.off = k.off + turn::usize * WHEEL; }
     if (k.off > most) { k.off = most; }
 
     r.view = r.area;
@@ -202,11 +213,14 @@ pub fun style(u: *ui.Ui, r: *Rows, selected: usize) cell.Style {
 }
 
 # highlight the current row when it is the selection, moving the selection by this frame's keys first
+#
+# a press on the row selects it, and the second press of a double click activates it.
 # ---
 # u:        the ui the view is in
 # r:        the view, on the row to claim
 # selected: the selection, count or more for none
-# ret:      the row's response: changed when the selection moved, activated on enter over it
+# ret:      the row's response: changed when the selection moved, activated on enter or a
+#           double click over it, clicked when a press landed on it
 pub fun select(u: *ui.Ui, r: *Rows, selected: *usize) ui.Response {
     val moved: bool = apply(u, r, selected);
 
@@ -214,10 +228,19 @@ pub fun select(u: *ui.Ui, r: *Rows, selected: *usize) ui.Response {
     rs.id      = ui.id_int(u, r.index::u64);
     rs.rect    = r.rect;
     rs.changed = moved;
+
+    val m: *io.Mouse = ui.pressed(u, r.rect, io.BUTTON_LEFT);
+    if (m != nil) {
+        rs.clicked   = true;
+        rs.changed   = rs.changed || @selected != r.index;
+        rs.activated = m.clicks == 2;
+        @selected    = r.index;
+        r.moved      = r.moved || rs.changed;
+    }
     if (@selected == r.index) {
         ui.fill(u, r.rect, style(u, r, @selected));
         rs.focused   = r.focused;
-        rs.activated = r.focused && ui.take(u, io.KEY_ENTER);
+        rs.activated = rs.activated || (r.focused && ui.take(u, io.KEY_ENTER));
     }
 
     ret rs;
@@ -269,6 +292,34 @@ test rows__visits_only_visible_and_keys_scroll {
     frame(?u, ?none[0], 0, 1000000, ?pick);
     val k: *Kept = ui.get[Kept](?u, ui.id(?u, "list"));
     if (k.off != 999995) { ret 4; }
+
+    ui.free(?u);
+}
+
+test rows__wheel_scrolls_and_a_press_selects {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var pick: usize = 0;
+    var none: [1]io.Key;
+    frame(?u, ?none[0], 0, 100, ?pick);
+
+    # two steps of the wheel scroll six rows, and a press on the third row shown selects it
+    var ms: [3]io.Mouse;
+    ms[0] = ui.point(io.WHEEL_DOWN, io.BUTTON_NONE, 3, 1);
+    ms[1] = ui.point(io.WHEEL_DOWN, io.BUTTON_NONE, 3, 1);
+    ms[2] = ui.point(io.PRESS, io.BUTTON_LEFT, 3, 2);
+    ui.begin(?u, ui.pointed(?ms[0], 3));
+    var r:   Rows = begin(?u, "list", 100, layout.cells(5));
+    var hit: bool = false;
+    for (next(?u, ?r)) {
+        val rs: ui.Response = select(?u, ?r, ?pick);
+        if (rs.clicked && rs.changed) { hit = true; }
+    }
+    end(?u, ?r);
+    ui.end(?u);
+    if (r.first != 6 || pick != 8 || !hit || !r.focused) { ret 2; }
 
     ui.free(?u);
 }

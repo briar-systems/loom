@@ -90,7 +90,10 @@ pub fun confirm(u: *ui.Ui, key: str, title: str, message: str, open: *bool) Answ
     val bx: i32 = area.x + (area.w - bw) / 2;
     val by: i32 = area.y + 3;
     val e:  i32 = button(u, bx, by, "Yes", k.yes, rs.focused);
-    button(u, e + 2, by, "No", !k.yes, rs.focused);
+    val ne: i32 = button(u, e + 2, by, "No", !k.yes, rs.focused);
+    if (ui.pressed(u, geom.Rect{x: bx, y: by, w: e - bx, h: 1}, io.BUTTON_LEFT) != nil)        { got = Answer.yes{}; }
+    or (ui.pressed(u, geom.Rect{x: e + 2, y: by, w: ne - e - 2, h: 1}, io.BUTTON_LEFT) != nil) { got = Answer.no{}; }
+    or (modal.outside(u, m))                                                                   { got = Answer.no{}; }
 
     modal.end(u, m);
     if (!sel got.undecided) {

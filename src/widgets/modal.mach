@@ -6,7 +6,9 @@
 # flag. escape inside it reports dismissed.
 
 use std.types.bool.bool;
+use std.types.bool.false;
 use std.types.bool.true;
+use std.types.size.usize;
 use std.types.string.str;
 
 use loom.core.geom;
@@ -61,6 +63,25 @@ pub fun begin(u: *ui.Ui, key: str, title: str, w: i32, h: i32) Modal {
 # ret: it was pressed
 pub fun dismissed(u: *ui.Ui) bool {
     ret ui.take(u, io.KEY_ESCAPE);
+}
+
+# whether a button was pressed outside the modal's box, taking the press
+# ---
+# u:   the ui the modal is in
+# m:   the modal
+# ret: it was pressed
+pub fun outside(u: *ui.Ui, m: Modal) bool {
+    var i: usize = 0;
+    for (i < u.in.nmouse) {
+        val p: *io.Mouse = ui.mouse_at(u, i);
+        if (p != nil && p.act == io.PRESS && !geom.contains(m.rect, p.x, p.y)) {
+            ui.take_mouse(u, i);
+            ret true;
+        }
+        i = i + 1;
+    }
+
+    ret false;
 }
 
 # close a modal begin opened

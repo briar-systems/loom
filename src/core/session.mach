@@ -2,7 +2,8 @@
 #
 # enter takes the terminal over: raw mode with every key arriving as bytes,
 # escape-sequence output, the alternate screen, the cursor hidden, line wrap
-# off and, when asked, bracketed paste. leave puts back every part of that
+# off and, when asked, bracketed paste, pointer reports and keys told apart by
+# their modifiers. leave puts back every part of that
 # enter changed, whatever it got through, so a caller pairs the two with
 # `fin { session.leave(?s); }` right after a successful enter.
 #
@@ -37,6 +38,7 @@ use std.system.os;
 use terr: std.terminal.error;
 
 $if (capability.HAS_TERMINAL) {
+    use std.chrono.time;
     use std.process.env;
     use std.terminal;
 }
@@ -68,11 +70,29 @@ pub tag Error: u8 {
     alloc:       allo.Error;
 }
 
+# how much of the pointer a session asks the terminal to report
+# ---
+# off:    nothing
+# press:  presses, releases and the wheel
+# drag:   those, and moves while a button is held
+# motion: those, and every move
+pub tag Track: u8 {
+    off;
+    press;
+    drag;
+    motion;
+}
+
 # what a session turns on
 # ---
 # paste: bracketed paste, so a paste arrives whole rather than as keys
+# mouse: pointer reports, as Input.mouse
+# keys:  keys a terminal otherwise sends alike arrive apart where it can tell them: ctrl-i from
+#        tab, ctrl-m from enter, and ctrl-shift-p from ctrl-p. a terminal that cannot ignores it
 pub rec Options {
     paste: bool;
+    mouse: Track;
+    keys:  bool;
 }
 
 # what the terminal can show, read from the environment
@@ -89,12 +109,33 @@ val ON_VT:     u8 = 1;
 val ON_RAW:    u8 = 2;
 val ON_SCREEN: u8 = 4;
 val ON_PASTE:  u8 = 8;
+val ON_MOUSE:  u8 = 16;
+val ON_KEYS:   u8 = 32;
+
+pub val CLICK_MS: i64 = 400;  # milliseconds between presses that still count as one run of clicks
+
+# the last press, which the next is counted against
+# ---
+# at:     when it came, in milliseconds on the session's clock
+# button: its button
+# x:      its column
+# y:      its row
+# clicks: where it stood in its run
+rec Press {
+    at:     i64;
+    button: u8;
+    x:      i32;
+    y:      i32;
+    clicks: u8;
+}
 
 # a terminal taken over by enter
 # ---
 # a:     the allocator
 # dec:   the input decoder
 # keys:  this poll's keys
+# mouse: this poll's pointer events
+# last:  the last press, for counting clicks
 # ren:   the renderer, holding what the screen shows
 # caps:  what the terminal shows
 # cols:  the terminal's columns at the last poll
@@ -106,6 +147,8 @@ pub rec Session {
     a:     *allo.Allocator;
     dec:   decode.Decoder;
     keys:  vec.Vector[io.Key];
+    mouse: vec.Vector[io.Mouse];
+    last:  Press;
     ren:   render.Renderer;
     caps:  Caps;
     cols:  i32;
@@ -300,7 +343,9 @@ pub fun enter(s: *Session, a: *allo.Allocator, opts: Options) err[Error] {
     s.rows  = 0;
     s.caps  = capabilities();
     decode.init(?s.dec, a);
-    s.keys = vec.init[io.Key](a);
+    s.keys  = vec.init[io.Key](a);
+    s.mouse = vec.init[io.Mouse](a);
+    s.last  = Press{};
     render.init(?s.ren, a, s.caps.depth);
 
     val ok: err[Unsupported] = supported();
@@ -337,6 +382,17 @@ pub fun enter(s: *Session, a: *allo.Allocator, opts: Options) err[Error] {
             s.on = s.on | ON_PASTE;
             say(s, "\x1b[?2004h");
         }
+        if (!sel opts.mouse.off) {
+            s.on = s.on | ON_MOUSE;
+            if (sel opts.mouse.press) { say(s, "\x1b[?1000h\x1b[?1006h"); }
+            or (sel opts.mouse.drag)  { say(s, "\x1b[?1002h\x1b[?1006h"); }
+            or                        { say(s, "\x1b[?1003h\x1b[?1006h"); }
+        }
+        if (opts.keys) {
+            # the kitty keyboard protocol's first level, pushed so leave pops back to what was
+            s.on = s.on | ON_KEYS;
+            say(s, "\x1b[>1u");
+        }
 
         ret err[Error].ok{};
     }
@@ -353,6 +409,8 @@ pub fun enter(s: *Session, a: *allo.Allocator, opts: Options) err[Error] {
 # s: the session
 pub fun leave(s: *Session) {
     $if (capability.HAS_TERMINAL) {
+        if ((s.on & ON_KEYS) != 0)   { say(s, "\x1b[<u"); }
+        if ((s.on & ON_MOUSE) != 0)  { say(s, "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"); }
         if ((s.on & ON_PASTE) != 0)  { say(s, "\x1b[?2004l"); }
         if ((s.on & ON_SCREEN) != 0) { say(s, "\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l"); }
         if ((s.on & ON_RAW) != 0)    { terminal.disable_raw(); }
@@ -363,12 +421,41 @@ pub fun leave(s: *Session) {
     if (s.a != nil) {
         decode.free(?s.dec);
         vec.dnit[io.Key](?s.keys);
+        vec.dnit[io.Mouse](?s.mouse);
         render.free(?s.ren);
         s.a = nil;
     }
 }
 
-# move the decoder's events into this poll's keys
+# milliseconds on a clock that only runs forward, 0 where there is none
+fun now_ms() i64 {
+    $if (capability.HAS_TERMINAL) {
+        val t: time.InstantClock = time.instant();
+        if (sel t.err) { ret 0; }
+        ret t.ok.sec * 1000 + t.ok.nsec / 1000000;
+    }
+    $or {
+        ret 0;
+    }
+}
+
+# count a press against the one before it: the same button on the same cell soon after is
+# the next click of its run
+# ---
+# s:   the session
+# m:   the press, its clicks filled in
+# now: when it came
+fun count_clicks(s: *Session, m: *io.Mouse, now: i64) {
+    val l: *Press = ?s.last;
+    var n: u8     = 1;
+    if (l.clicks > 0 && l.clicks < 3 && l.button == m.button && l.x == m.x && l.y == m.y && now - l.at <= CLICK_MS) {
+        n = l.clicks + 1;
+    }
+    m.clicks = n;
+    @l       = Press{at: now, button: m.button, x: m.x, y: m.y, clicks: n};
+}
+
+# move the decoder's events into this poll's keys and pointer events
 # ---
 # s:    the session
 # idle: no more input is coming soon
@@ -379,6 +466,11 @@ fun drain(s: *Session, idle: bool) {
         or (sel st.skip) { cnt; }
         val ev: decode.Event = st.event;
         if (sel ev.key) { vec.push[io.Key](?s.keys, ev.key); }
+        or (sel ev.mouse) {
+            var m: io.Mouse = ev.mouse;
+            if (m.act == io.PRESS) { count_clicks(s, ?m, now_ms()); }
+            vec.push[io.Mouse](?s.mouse, m);
+        }
     }
 }
 
@@ -425,6 +517,7 @@ fun gather(s: *Session) err[Error] {
 # ret:        the frame's input, or a terminal call's failure
 pub fun poll(s: *Session, timeout_ms: i64) res[io.Input, Error] {
     vec.clear[io.Key](?s.keys);
+    vec.clear[io.Mouse](?s.mouse);
     decode.take_paste(?s.dec);
 
     $if (capability.HAS_TERMINAL) {
@@ -463,10 +556,12 @@ pub fun poll(s: *Session, timeout_ms: i64) res[io.Input, Error] {
         }
 
         var in: io.Input;
-        in.keys  = s.keys.data;
-        in.nkeys = s.keys.len;
-        in.cols  = s.cols;
-        in.rows  = s.rows;
+        in.keys   = s.keys.data;
+        in.nkeys  = s.keys.len;
+        in.mouse  = s.mouse.data;
+        in.nmouse = s.mouse.len;
+        in.cols   = s.cols;
+        in.rows   = s.rows;
         if (s.dec.paste.len > 0) {
             in.paste  = s.dec.paste.data;
             in.npaste = s.dec.paste.len;
