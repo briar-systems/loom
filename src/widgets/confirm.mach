@@ -1,6 +1,7 @@
 # a yes or no question in a modal
 #
-# the caller draws the dialog while its flag is set. y or n answer at once,
+# the caller draws the dialog while its flag is set. a question too long for one line is
+# set on several, broken at its blanks, so all of it is read before it is answered. y or n answer at once,
 # the arrows and tab move between the two buttons, enter answers with the one
 # lit, and escape answers no. no is lit when the dialog opens, so a stray
 # enter never confirms.
@@ -9,7 +10,6 @@ use std.types.bool.bool;
 use std.types.bool.false;
 #[testing]
 use std.types.bool.true;
-#[testing]
 use std.types.size.usize;
 use std.types.string.str;
 
@@ -20,6 +20,7 @@ use loom.core.layout;
 use loom.core.state;
 use th: loom.core.theme;
 use loom.core.ui;
+use loom.core.width;
 use loom.widgets.modal;
 #[testing]
 use loom.widgets.paint;
@@ -55,6 +56,55 @@ fun button(u: *ui.Ui, x: i32, y: i32, s: str, lit: bool, focused: bool) i32 {
     ret ui.print(u, e, y, " ]", st);
 }
 
+val WIDEST: i32 = 76;  # the columns a line of the question has at the most
+
+# how many bytes of a text one line takes: all of it when it fits, else up to the last
+# blank that does, else as many whole characters as do
+# ---
+# s: the text
+# n: its bytes
+# w: the line's columns
+fun line(s: *u8, n: usize, w: i32) usize {
+    if (width.text(s, n) <= w) { ret n; }
+    var blank: usize = 0;
+    var i:     usize = 1;
+    for (i < n && width.text(s, i) <= w) {
+        if (s[i] == ' ') { blank = i; }
+        i = i + 1;
+    }
+    if (blank > 0) { ret blank; }
+    # no blank to break at: the last character that fits whole
+    i = i - 1;
+    for (i > 1 && (s[i] & 0xc0) == 0x80) { i = i - 1; }
+    if (i == 0) { i = 1; }
+    ret i;
+}
+
+# set a text on lines of a width, drawing them when there is a ui to draw into
+# ---
+# u:   the ui, or nil only to count
+# r:   where the first line goes, its width the lines'
+# s:   the text
+# ret: how many lines it takes
+fun lines(u: *ui.Ui, r: geom.Rect, s: str) i32 {
+    var left: usize = ui.shown(s);
+    var at:   usize = 0;
+    var n:    i32   = 0;
+    for (left > 0) {
+        val take: usize = line(?s[at], left, r.w);
+        if (u != nil) { ui.print_fit(u, geom.Rect{x: r.x, y: r.y + n, w: r.w, h: 1}, ?s[at], take, th.overlay(?u.theme)); }
+        at   = at + take;
+        left = left - take;
+        # the blank a line was broken at is not the start of the next
+        for (left > 0 && s[at] == ' ') {
+            at   = at + 1;
+            left = left - 1;
+        }
+        n = n + 1;
+    }
+    ret geom.max(n, 1);
+}
+
 # a yes or no question while open is set, clearing open on an answer
 # ---
 # u:       the ui to draw into
@@ -66,9 +116,12 @@ fun button(u: *ui.Ui, x: i32, y: i32, s: str, lit: bool, focused: bool) i32 {
 pub fun confirm(u: *ui.Ui, key: str, title: str, message: str, open: *bool) Answer {
     if (!@open) { ret Answer.undecided{}; }
 
-    val w: i32         = geom.max(ui.text_width(message), ui.text_width(title) + 4) + 6;
-    val m: modal.Modal = modal.begin(u, key, title, geom.max(w, 24), 6);
-    val k: *Kept       = ui.get[Kept](u, m.id);
+    val most: i32         = geom.max(geom.min(WIDEST, u.screen.w - 6), 1);
+    val text: i32         = geom.min(ui.text_width(message), most);
+    val rows: i32         = lines(nil, geom.Rect{x: 0, y: 0, w: text, h: 1}, message);
+    val w:    i32         = geom.max(text, ui.text_width(title) + 4) + 6;
+    val m:    modal.Modal = modal.begin(u, key, title, geom.max(w, 24), rows + 5);
+    val k:    *Kept       = ui.get[Kept](u, m.id);
 
     val area: geom.Rect   = layout.next(u, layout.fill(), layout.fill());
     val rs:   ui.Response = ui.interact(u, m.id, area);
@@ -85,12 +138,15 @@ pub fun confirm(u: *ui.Ui, key: str, title: str, message: str, open: *bool) Answ
         }
     }
 
-    ui.print_in(u, geom.Rect{x: area.x, y: area.y + 1, w: area.w, h: 1}, message, th.overlay(?u.theme));
+    lines(u, geom.Rect{x: area.x, y: area.y + 1, w: geom.max(area.w, text), h: 1}, message);
     val bw: i32 = 15;
     val bx: i32 = area.x + (area.w - bw) / 2;
-    val by: i32 = area.y + 3;
+    val by: i32 = area.y + 2 + rows;
     val e:  i32 = button(u, bx, by, "Yes", k.yes, rs.focused);
-    button(u, e + 2, by, "No", !k.yes, rs.focused);
+    val ne: i32 = button(u, e + 2, by, "No", !k.yes, rs.focused);
+    if (ui.pressed(u, geom.Rect{x: bx, y: by, w: e - bx, h: 1}, io.BUTTON_LEFT) != nil)        { got = Answer.yes{}; }
+    or (ui.pressed(u, geom.Rect{x: e + 2, y: by, w: ne - e - 2, h: 1}, io.BUTTON_LEFT) != nil) { got = Answer.no{}; }
+    or (modal.outside(u, m))                                                                   { got = Answer.no{}; }
 
     modal.end(u, m);
     if (!sel got.undecided) {
@@ -115,6 +171,25 @@ fun frame(u: *ui.Ui, code: u32, open: *bool) Answer {
     ui.end(u);
 
     ret got;
+}
+
+test confirm__a_long_question_is_set_on_lines_broken_at_its_blanks {
+    val s: str = "one two three four";
+    if (line(s, 18, 18) != 18)                                  { ret 1; }
+    if (line(s, 18, 9) != 7)                                    { ret 2; }
+    if (line(s, 18, 2) != 2)                                    { ret 3; }
+    if (lines(nil, geom.Rect{x: 0, y: 0, w: 9, h: 1}, s) != 3)  { ret 4; }
+    if (lines(nil, geom.Rect{x: 0, y: 0, w: 5, h: 1}, s) != 4)  { ret 5; }
+    if (lines(nil, geom.Rect{x: 0, y: 0, w: 40, h: 1}, s) != 1) { ret 6; }
+
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 7; }
+    var open: bool = true;
+    ui.begin(?u, paint.keys(nil, 0));
+    confirm(?u, "c", "Ask", "install these? one 1.0 (may start alpha, beta), two 1.0 (may start gamma, delta), three 1.0 (starts no programs), four 2.0 (may start epsilon)", ?open);
+    ui.end(?u);
+    if (!paint.screen_has(?u, "install these?") || !paint.screen_has(?u, "epsilon)")) { ret 8; }
 }
 
 test confirm__enter_declines_until_yes_is_lit {

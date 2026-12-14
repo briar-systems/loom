@@ -15,53 +15,62 @@ use loom.core.lines;
 
 # a look: color roles and a line set
 # ---
-# background: behind everything
-# overlay:    behind popups and dialogs
-# raised:     fields, and the selection of a widget without the focus
-# primary:    the accent: the selection and border of the focused widget
-# on_primary: text drawn over primary
-# text:       body text
-# muted:      hints, descriptions and other quiet text
-# border:     box lines of widgets without the focus
-# bar:        behind status and key-help bars
-# on_bar:     text drawn over bar
-# success:    good news, and added lines of a diff
-# warning:    caution
-# danger:     destructive actions, errors, and removed lines of a diff
-# lines:      the line set boxes and rules are drawn with
+# background:  behind everything
+# overlay:     behind popups and dialogs
+# raised:      behind a text field
+# primary:     the accent: the border and title of the focused widget, and a key's name
+# on_primary:  text drawn over primary
+# selected:    behind the selected row of the widget with the focus
+# on_selected: text drawn over selected
+# idle:        behind the selected row of a widget without the focus
+# text:        body text
+# muted:       hints, descriptions and other quiet text
+# border:      box lines of widgets without the focus
+# bar:         behind status and key-help bars
+# on_bar:      text drawn over bar
+# success:     good news, and added lines of a diff
+# warning:     caution
+# danger:      destructive actions, errors, and removed lines of a diff
+# lines:       the line set boxes and rules are drawn with
 pub rec Theme {
-    background: color.Color;
-    overlay:    color.Color;
-    raised:     color.Color;
-    primary:    color.Color;
-    on_primary: color.Color;
-    text:       color.Color;
-    muted:      color.Color;
-    border:     color.Color;
-    bar:        color.Color;
-    on_bar:     color.Color;
-    success:    color.Color;
-    warning:    color.Color;
-    danger:     color.Color;
-    lines:      lines.Lines;
+    background:  color.Color;
+    overlay:     color.Color;
+    raised:      color.Color;
+    primary:     color.Color;
+    on_primary:  color.Color;
+    selected:    color.Color;
+    on_selected: color.Color;
+    idle:        color.Color;
+    text:        color.Color;
+    muted:       color.Color;
+    border:      color.Color;
+    bar:         color.Color;
+    on_bar:      color.Color;
+    success:     color.Color;
+    warning:     color.Color;
+    danger:      color.Color;
+    lines:       lines.Lines;
 }
 
 # the theme every ui starts with: the terminal's colors, a blue accent and light lines
 pub val DEFAULT: Theme = Theme{
-    background: color.Color.none{},
-    overlay:    color.Color.none{},
-    raised:     color.Color.ansi{8},
-    primary:    color.Color.ansi{4},
-    on_primary: color.Color.ansi{15},
-    text:       color.Color.none{},
-    muted:      color.Color.ansi{8},
-    border:     color.Color.ansi{8},
-    bar:        color.Color.ansi{8},
-    on_bar:     color.Color.ansi{15},
-    success:    color.Color.ansi{2},
-    warning:    color.Color.ansi{3},
-    danger:     color.Color.ansi{1},
-    lines:      lines.LIGHT
+    background:  color.Color.none{},
+    overlay:     color.Color.none{},
+    raised:      color.Color.ansi{8},
+    primary:     color.Color.ansi{4},
+    on_primary:  color.Color.ansi{15},
+    selected:    color.Color.ansi{4},
+    on_selected: color.Color.ansi{15},
+    idle:        color.Color.ansi{8},
+    text:        color.Color.none{},
+    muted:       color.Color.ansi{8},
+    border:      color.Color.ansi{8},
+    bar:         color.Color.ansi{8},
+    on_bar:      color.Color.ansi{15},
+    success:     color.Color.ansi{2},
+    warning:     color.Color.ansi{3},
+    danger:      color.Color.ansi{1},
+    lines:       lines.LIGHT
 };
 
 # a theme drawn with ascii lines, for a terminal that shows no box drawing
@@ -91,6 +100,38 @@ pub fun muted(t: *Theme) cell.Style {
     ret cell.style(t.muted, t.background, 0);
 }
 
+# what a piece of text is, which a theme gives a color
+# ---
+# text:    body text
+# muted:   quiet, of less account
+# accent:  the one in use or in question
+# success: gone well, or added
+# warning: wants attention
+# danger:  gone wrong, or removed
+pub tag Tone: u8 {
+    text;
+    muted;
+    accent;
+    success;
+    warning;
+    danger;
+}
+
+# text of a tone
+# ---
+# t:    the theme
+# tone: what the text is
+# ret:  the style
+pub fun toned(t: *Theme, tone: Tone) cell.Style {
+    var c: color.Color = t.text;
+    if (sel tone.muted)   { c = t.muted; }
+    or (sel tone.accent)  { c = t.primary; }
+    or (sel tone.success) { c = t.success; }
+    or (sel tone.warning) { c = t.warning; }
+    or (sel tone.danger)  { c = t.danger; }
+    ret cell.style(c, t.background, 0);
+}
+
 # a title over a box
 # ---
 # t:       the theme
@@ -113,15 +154,15 @@ pub fun border(t: *Theme, focused: bool) cell.Style {
     ret cell.ink(t.border);
 }
 
-# a selected row: the accent while its widget holds the focus, raised otherwise
+# a selected row, told apart by whether its widget holds the focus
 # ---
 # t:       the theme
 # focused: its widget holds the focus
 # ret:     the style
 pub fun selected(t: *Theme, focused: bool) cell.Style {
-    if (focused) { ret cell.style(t.on_primary, t.primary, cell.BOLD); }
+    if (focused) { ret cell.style(t.on_selected, t.selected, cell.BOLD); }
 
-    ret cell.style(t.text, t.raised, 0);
+    ret cell.style(t.text, t.idle, 0);
 }
 
 # a status or key-help bar
