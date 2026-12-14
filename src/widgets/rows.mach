@@ -214,13 +214,15 @@ pub fun style(u: *ui.Ui, r: *Rows, selected: usize) cell.Style {
 
 # highlight the current row when it is the selection, moving the selection by this frame's keys first
 #
-# a press on the row selects it, and the second press of a double click activates it.
+# a press on the row selects it, and the second press of a double click activates it. a
+# press of the right button selects it too and asks for its menu, and is not a click.
 # ---
 # u:        the ui the view is in
 # r:        the view, on the row to claim
 # selected: the selection, count or more for none
 # ret:      the row's response: changed when the selection moved, activated on enter or a
-#           double click over it, clicked when a press landed on it
+#           double click over it, clicked when a press landed on it, menu when the right
+#           button's did
 pub fun select(u: *ui.Ui, r: *Rows, selected: *usize) ui.Response {
     val moved: bool = apply(u, r, selected);
 
@@ -236,6 +238,12 @@ pub fun select(u: *ui.Ui, r: *Rows, selected: *usize) ui.Response {
         rs.activated = m.clicks == 2;
         @selected    = r.index;
         r.moved      = r.moved || rs.changed;
+    }
+    if (ui.pressed(u, r.rect, io.BUTTON_RIGHT) != nil) {
+        rs.menu    = true;
+        rs.changed = rs.changed || @selected != r.index;
+        @selected  = r.index;
+        r.moved    = r.moved || rs.changed;
     }
     if (@selected == r.index) {
         ui.fill(u, r.rect, style(u, r, @selected));
@@ -320,6 +328,20 @@ test rows__wheel_scrolls_and_a_press_selects {
     end(?u, ?r);
     ui.end(?u);
     if (r.first != 6 || pick != 8 || !hit || !r.focused) { ret 2; }
+
+    # a press of the right button selects the row under it and asks for its menu, without a click
+    ms[0] = ui.point(io.PRESS, io.BUTTON_RIGHT, 3, 0);
+    ui.begin(?u, ui.pointed(?ms[0], 1));
+    r = begin(?u, "list", 100, layout.cells(5));
+    var asked: bool = false;
+    for (next(?u, ?r)) {
+        val rs: ui.Response = select(?u, ?r, ?pick);
+        if (rs.clicked || rs.activated) { ret 3; }
+        if (rs.menu && rs.changed)      { asked = true; }
+    }
+    end(?u, ?r);
+    ui.end(?u);
+    if (pick != 6 || !asked) { ret 4; }
 
     ui.free(?u);
 }

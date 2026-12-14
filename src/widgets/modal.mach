@@ -41,9 +41,20 @@ pub rec Modal {
 # h:     rows, the lines counted
 # ret:   the open modal, its column of content open
 pub fun begin(u: *ui.Ui, key: str, title: str, w: i32, h: i32) Modal {
+    ret begin_at(u, key, title, geom.centered(u.screen, geom.min(w, u.screen.w), geom.min(h, u.screen.h)));
+}
+
+# open a modal over a rect of the caller's choosing, as a menu beside the pointer is
+# ---
+# u:     the ui to draw into
+# key:   the modal's id
+# title: the title in its top edge, or nil
+# rect:  the box, its lines counted
+# ret:   the open modal, its column of content open
+pub fun begin_at(u: *ui.Ui, key: str, title: str, rect: geom.Rect) Modal {
     var m: Modal;
     m.id    = ui.id(u, key);
-    m.rect  = geom.centered(u.screen, geom.min(w, u.screen.w), geom.min(h, u.screen.h));
+    m.rect  = rect;
     m.inner = geom.pad(m.rect, geom.Edges{top: 1, right: 2, bottom: 1, left: 2});
     m.under = ui.begin_layer(u, m.id);
 

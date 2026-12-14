@@ -124,6 +124,7 @@ val NONE: usize = 0 - 1;
 # seen:   the selection was drawn and its view holds the focus
 # picked: the key of the node a press landed on, 0 for none
 # twice:  the press was the second of a double click on a leaf
+# menu:   the press was the right button's, which asks for the node's menu
 rec Walk {
     u:      *ui.Ui;
     src:    *Source;
@@ -141,6 +142,7 @@ rec Walk {
     seen:   bool;
     picked: u64;
     twice:  bool;
+    menu:   bool;
 }
 
 # draw one row of the tree: indent, open marker and label
@@ -156,6 +158,10 @@ fun draw_row(w: *Walk, n: Node, depth: i32, open: bool) {
         w.picked = n.key;
         w.twice  = n.leaf && rs.activated;
         if (!n.leaf) { set_open(u, w.tid, n.key, !open); }
+    }
+    if (rs.menu) {
+        w.picked = n.key;
+        w.menu   = true;
     }
 
     var st: cell.Style = rows.style(u, r, @w.chosen);
@@ -298,7 +304,8 @@ fun pending(u: *ui.Ui) bool {
 # selected: the selected node's key, 0 for none
 # h:        the viewport's height
 # ret:      the response: changed when the selection moved, activated on enter or a double
-#           click over a leaf, clicked when a press landed on a node
+#           click over a leaf, clicked when a press landed on a node, menu when it was the
+#           right button's, which selects the node and neither opens nor activates it
 pub fun view(u: *ui.Ui, key: str, src: *Source, selected: *u64, h: ui.Size) ui.Response {
     val tid: u64 = ui.id(u, key);
 
@@ -332,7 +339,8 @@ pub fun view(u: *ui.Ui, key: str, src: *Source, selected: *u64, h: ui.Size) ui.R
     rows.end(u, ?r);
 
     if (d.picked != 0) {
-        out.clicked   = true;
+        out.clicked   = !d.menu;
+        out.menu      = d.menu;
         out.changed   = out.changed || d.picked != @selected;
         out.activated = out.activated || d.twice;
         @selected     = d.picked;

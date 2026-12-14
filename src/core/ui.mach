@@ -54,6 +54,7 @@ use stdout: std.print;
 # changed:   it changed the value it edits
 # activated: enter was pressed on it, or it was chosen
 # clicked:   a button was pressed over it
+# menu:      the right button was pressed over it, which asks what can be done with it
 pub rec Response {
     id:        u64;
     rect:      geom.Rect;
@@ -61,6 +62,7 @@ pub rec Response {
     changed:   bool;
     activated: bool;
     clicked:   bool;
+    menu:      bool;
 }
 
 # a size a widget asks the layout for along one axis
