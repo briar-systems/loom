@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
 ### Added
 
 - Pointer input. `session.enter` takes `mouse`, a `Track` of `off`, `press`, `drag` or `motion`, and each poll's `Input.mouse` holds `io.Mouse` events: press, release, move and the wheel, with the button, modifiers, cell and a click count that runs while presses come within `CLICK_MS` of each other on one cell.
