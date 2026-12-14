@@ -125,6 +125,8 @@ val NONE: usize = 0 - 1;
 # picked: the key of the node a press landed on, 0 for none
 # twice:  the press was the second of a double click on a leaf
 # menu:   the press was the right button's, which asks for the node's menu
+# sized:  the rows are measured as they are walked
+# wide:   the cells the widest row walked takes
 rec Walk {
     u:      *ui.Ui;
     src:    *Source;
@@ -143,6 +145,8 @@ rec Walk {
     picked: u64;
     twice:  bool;
     menu:   bool;
+    sized:  bool;
+    wide:   i32;
 }
 
 # draw one row of the tree: indent, open marker and label
@@ -192,6 +196,7 @@ fun walk(w: *Walk, parent: u64, depth: i32) {
         }
         if (w.row == w.target) { w.hit = node.key; }
         if (w.draw != nil)     { draw_row(w, node, depth, open); }
+        if (w.sized)           { w.wide = geom.max(w.wide, 3 + depth * 2 + ui.text_width(node.label)); }
 
         w.row = w.row + 1;
         if (open) { walk(w, node.key, depth + 1); }
@@ -211,6 +216,25 @@ fun run(u: *ui.Ui, src: *Source, tid: u64, want: u64, target: usize) Walk {
     walk(?w, 0, 0);
 
     ret w;
+}
+
+# the cells a tree takes to show every open row whole: the indent, the marker and the label
+# ---
+# u:   the ui
+# key: the tree's id
+# src: the data
+# ret: the widest row's cells, 0 for a tree with no rows
+pub fun width(u: *ui.Ui, key: str, src: *Source) i32 {
+    var w: Walk;
+    w.u      = u;
+    w.src    = src;
+    w.tid    = ui.id(u, key);
+    w.at     = NONE;
+    w.target = NONE;
+    w.sized  = true;
+    walk(?w, 0, 0);
+
+    ret w.wide;
 }
 
 # act on one of the keys a tree takes itself: right, left and enter
@@ -402,6 +426,10 @@ test tree__keys_open_close_and_move {
     if (!is_open(?u, opened.id, 1)) { ret 3; }
     frame(?u, 0, ?chosen);
     if (!paint.screen_has(?u, "target")) { ret 4; }
+
+    # a row is a cell, two an indent, the marker's two and its label: "target" one level in
+    var src: Source = Source{self: nil, count: kids, child: kid};
+    if (width(?u, "t", ?src) != 3 + 2 + 6) { ret 10; }
 
     frame(?u, io.KEY_RIGHT, ?chosen);
     if (chosen != 10) { ret 5; }
