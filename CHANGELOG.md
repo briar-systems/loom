@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Pointer input. `session.enter` takes `mouse`, a `Track` of `off`, `press`, `drag` or `motion`, and each poll's `Input.mouse` holds `io.Mouse` events: press, release, move and the wheel, with the button, modifiers, cell and a click count that runs while presses come within `CLICK_MS` of each other on one cell.
+- `keys` in the session options asks the terminal to report keys it otherwise sends alike apart, such as ctrl-i and tab, where it can.
+- In the ui, `pressed`, `wheel`, `hovered`, `capture`, `captured` and `drag` for pointer input over a rect, `mouse_at` and `take_mouse`, and `Response.clicked` and `Response.menu`. A press of the right button selects a list row or a tree node and sets `menu`.
+- `rows` and `view` scroll on the wheel, and a press selects a row of `rows`, a node of `tree` and an item of `picker`. `tree.width` says how wide the widest open row is, `tree.reveal` brings the selection into view after the host moved it, and a tree node can carry a `Tone`.
+- A selection in the text field, by shift with the movement keys, the pointer, and `field.select_all`. Ctrl with backspace or delete takes a word, as alt does.
+- `modal.begin_at` opens a modal over a rect of the caller's choosing, as a menu beside the pointer, and `modal.outside` says a press landed outside it.
+- `theme.Tone` and `theme.toned`, a color for what a piece of text is.
+- `session.push_key`, `push_mouse` and `push_paste` put input into a session from somewhere other than the terminal, and `session.input` is what the next frame reads.
+- A question too long for one line of the `confirm` box is set on several, broken at its blanks.
+
+### Changed
+
+- The theme has `selected`, `on_selected` and `idle` for the selected row, apart from the accent `primary`. An app that set only `primary` to color its selected rows sets these as well.
+- Ctrl-a in the text field selects all of it, in place of going to the start of the line.
+
 ## [0.1.3] - 2026-12-11
 
 ### Changed
