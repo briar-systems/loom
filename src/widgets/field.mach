@@ -3,10 +3,10 @@
 # the field edits a caller's byte buffer in place and keeps its caret and
 # scroll in the state store. while it holds the focus it reads every key: a
 # plain character types, the arrows, home and end move, backspace and delete
-# erase, and the readline keys work (ctrl-a, ctrl-e, ctrl-b, ctrl-f, ctrl-d,
-# ctrl-u, ctrl-k, ctrl-w). a bracketed paste inserts with its line breaks
-# dropped. enter activates. keys it does not use, escape among them, are left
-# for the app.
+# erase, and the readline keys work (ctrl-e, ctrl-b, ctrl-f, ctrl-d, ctrl-u, ctrl-k,
+# ctrl-w). control or alt with backspace or delete takes a word, and control with left or
+# right moves by one. a bracketed paste inserts with its line breaks dropped. enter activates.
+# keys it does not use, escape among them, are left for the app.
 #
 # completion reads candidates through a source. tab completes the longest
 # prefix the candidates share, then cycles through them, and while the caret
@@ -348,7 +348,7 @@ fun edit(t: *Text, k: *Kept, c: *Complete, ky: io.Key, rs: *ui.Response) bool {
         remove(t, from, k.caret);
         k.caret = from;
     }
-    or (ky.code == io.KEY_DELETE || ctrl && ky.code == 'd') { remove(t, k.caret, next_cp(t, k.caret)); }
+    or (ky.code == io.KEY_DELETE && ky.mods == 0 || ctrl && ky.code == 'd') { remove(t, k.caret, next_cp(t, k.caret)); }
     # a plain step out of a selection lands on the end it steps toward
     or (held && ky.code == io.KEY_LEFT && ky.mods == 0)                    { k.caret = lo; }
     or (held && ky.code == io.KEY_RIGHT && ky.mods == 0)                   { k.caret = hi; }
@@ -363,12 +363,13 @@ fun edit(t: *Text, k: *Kept, c: *Complete, ky: io.Key, rs: *ui.Response) bool {
         k.caret = 0;
     }
     or (ctrl && ky.code == 'k') { remove(t, k.caret, t.len); }
-    or (ctrl && ky.code == 'w' || ky.code == io.KEY_BACKSPACE && ky.mods == io.MOD_ALT) {
+    or (ctrl && ky.code == 'w' || ky.code == io.KEY_BACKSPACE && (ky.mods == io.MOD_ALT || ctrl)) {
         val from: usize = word_left(t, k.caret);
         remove(t, from, k.caret);
         k.caret = from;
     }
-    or { ret false; }
+    or (ky.code == io.KEY_DELETE && (ky.mods == io.MOD_ALT || ctrl)) { remove(t, k.caret, word_right(t, k.caret)); }
+    or                                                               { ret false; }
 
     k.mark = k.caret;
     if (t.len != was) { rs.changed = true; }
@@ -666,6 +667,18 @@ test field__selects_and_replaces {
     ks[1] = paint.press('!');
     frame(?u, ?t, ?ks[0], 2);
     if (!holds(?t, "keep!")) { ret 5; }
+
+    # control with backspace or delete takes a word, as alt does
+    set(?t, "one two three", 13);
+    ks[0] = paint.press(io.KEY_END);
+    ks[1] = io.Key{code: io.KEY_BACKSPACE, mods: io.MOD_CTRL};
+    frame(?u, ?t, ?ks[0], 2);
+    if (!holds(?t, "one two ")) { ret 6; }
+    ks[0] = paint.press(io.KEY_HOME);
+    ks[1] = io.Key{code: io.KEY_DELETE, mods: io.MOD_CTRL};
+    ks[2] = io.Key{code: io.KEY_DELETE, mods: io.MOD_ALT};
+    frame(?u, ?t, ?ks[0], 3);
+    if (t.len >= 5) { ret 7; }
 
     ui.free(?u);
 }
