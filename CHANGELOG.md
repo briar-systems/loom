@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `rows.reveal` asks for a frame only when the viewport moved, so a view that keeps its selection in view each frame lets its host sleep (#9).
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

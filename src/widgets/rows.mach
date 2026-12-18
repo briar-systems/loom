@@ -151,7 +151,8 @@ pub fun next(u: *ui.Ui, r: *Rows) bool {
     ret true;
 }
 
-# scroll so row i is inside the viewport, from the next frame
+# scroll so row i is inside the viewport, from the next frame, which is asked for only when
+# the viewport moved
 # ---
 # u: the ui the view is in
 # r: the view
@@ -159,9 +160,10 @@ pub fun next(u: *ui.Ui, r: *Rows) bool {
 pub fun reveal(u: *ui.Ui, r: *Rows, i: usize) {
     val k:    *Kept = ui.get[Kept](u, r.id);
     val rows: usize = geom.max(r.area.h, 1)::usize;
+    val was:  usize = k.off;
     if (i < k.off)         { k.off = i; }
     if (i >= k.off + rows) { k.off = i + 1 - rows; }
-    ui.redraw(u);
+    if (k.off != was)      { ui.redraw(u); }
 }
 
 # move the selection by this frame's keys, once per frame
@@ -300,6 +302,35 @@ test rows__visits_only_visible_and_keys_scroll {
     frame(?u, ?none[0], 0, 1000000, ?pick);
     val k: *Kept = ui.get[Kept](?u, ui.id(?u, "list"));
     if (k.off != 999995) { ret 4; }
+
+    ui.free(?u);
+}
+
+test rows__reveal_asks_for_a_frame_only_when_it_scrolls {
+    var a: allo.Allocator;
+    var u: ui.Ui;
+    if (!ui.opened(?u, ?a)) { ret 1; }
+
+    var pick: usize = 0;
+    var none: [1]io.Key;
+    frame(?u, ?none[0], 0, 100, ?pick);
+
+    # a row in view: nothing moves, so no frame is owed
+    ui.begin(?u, paint.keys(?none[0], 0));
+    var r: Rows = begin(?u, "list", 100, layout.cells(5));
+    for (next(?u, ?r)) { select(?u, ?r, ?pick); }
+    reveal(?u, ?r, 3);
+    end(?u, ?r);
+    if (ui.end(?u).redraw) { ret 2; }
+
+    # a row below it: the view scrolls to it, from a frame asked for
+    ui.begin(?u, paint.keys(?none[0], 0));
+    r = begin(?u, "list", 100, layout.cells(5));
+    for (next(?u, ?r)) { select(?u, ?r, ?pick); }
+    reveal(?u, ?r, 40);
+    end(?u, ?r);
+    if (!ui.end(?u).redraw)                            { ret 3; }
+    if (ui.get[Kept](?u, ui.id(?u, "list")).off != 36) { ret 4; }
 
     ui.free(?u);
 }
