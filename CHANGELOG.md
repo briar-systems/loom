@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 
 - `width.next` finds the character a text starts with as a reader sees characters, its bytes and its cells: a letter and its marks, a flag, an emoji with a skin tone or joined from others (#13). `buffer.char` draws one.
