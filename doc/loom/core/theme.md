@@ -18,15 +18,17 @@ Uses types from [`loom.core.cell`](cell.md), [`loom.core.color`](color.md), [`lo
 | Type | | |
 | :--- | :--- | :--- |
 | [`Theme`](#theme) | `rec` | a look: color roles and a line set |
+| [`Tone`](#tone) | `tag` | what a piece of text is, which a theme gives a color |
 
 | Functions | |
 | :--- | :--- |
 | [`ascii`](#ascii) | a theme drawn with ascii lines, for a terminal that shows no box drawing |
 | [`text`](#text) | body text |
 | [`muted`](#muted) | quiet text: hints and descriptions |
+| [`toned`](#toned) | text of a tone |
 | [`title`](#title) | a title over a box |
 | [`border`](#border) | box lines |
-| [`selected`](#selected) | a selected row: the accent while its widget holds the focus, raised otherwise |
+| [`selected`](#selected) | a selected row, told apart by whether its widget holds the focus |
 | [`bar`](#bar) | a status or key-help bar |
 | [`key`](#key) | a key's name on a key-help bar |
 | [`overlay`](#overlay) | the inside of a popup or dialog |
@@ -39,7 +41,7 @@ Uses types from [`loom.core.cell`](cell.md), [`loom.core.color`](color.md), [`lo
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `DEFAULT` | `Theme` | `Theme{ background: color.Color.none{}, overlay: color.Color.none{}, raised: color.Color.ansi{8}, primary: color.Color.ansi{4}, on_primary: color.Color.ansi{15}, text: color.Color.none{}, muted: color.Color.ansi{8}, border: color.Color.ansi{8}, bar: color.Color.ansi{8}, on_bar: color.Color.ansi{15}, success: color.Color.ansi{2}, warning: color.Color.ansi{3}, danger: color.Color.ansi{1}, lines: lines.LIGHT }` | the theme every ui starts with: the terminal's colors, a blue accent and light lines |
+| `DEFAULT` | `Theme` | `Theme{...}` | the theme every ui starts with: the terminal's colors, a blue accent and light lines |
 
 ## Types
 
@@ -47,20 +49,23 @@ Uses types from [`loom.core.cell`](cell.md), [`loom.core.color`](color.md), [`lo
 
 ```mach
 pub rec Theme {
-    background: loom.core.color.Color;
-    overlay:    loom.core.color.Color;
-    raised:     loom.core.color.Color;
-    primary:    loom.core.color.Color;
-    on_primary: loom.core.color.Color;
-    text:       loom.core.color.Color;
-    muted:      loom.core.color.Color;
-    border:     loom.core.color.Color;
-    bar:        loom.core.color.Color;
-    on_bar:     loom.core.color.Color;
-    success:    loom.core.color.Color;
-    warning:    loom.core.color.Color;
-    danger:     loom.core.color.Color;
-    lines:      loom.core.lines.Lines;
+    background:  loom.core.color.Color;
+    overlay:     loom.core.color.Color;
+    raised:      loom.core.color.Color;
+    primary:     loom.core.color.Color;
+    on_primary:  loom.core.color.Color;
+    selected:    loom.core.color.Color;
+    on_selected: loom.core.color.Color;
+    idle:        loom.core.color.Color;
+    text:        loom.core.color.Color;
+    muted:       loom.core.color.Color;
+    border:      loom.core.color.Color;
+    bar:         loom.core.color.Color;
+    on_bar:      loom.core.color.Color;
+    success:     loom.core.color.Color;
+    warning:     loom.core.color.Color;
+    danger:      loom.core.color.Color;
+    lines:       loom.core.lines.Lines;
 }
 ```
 
@@ -70,9 +75,12 @@ a look: color roles and a line set
 | :--- | :--- | :--- |
 | `background` | `loom.core.color.Color` | behind everything |
 | `overlay` | `loom.core.color.Color` | behind popups and dialogs |
-| `raised` | `loom.core.color.Color` | fields, and the selection of a widget without the focus |
-| `primary` | `loom.core.color.Color` | the accent: the selection and border of the focused widget |
+| `raised` | `loom.core.color.Color` | behind a text field |
+| `primary` | `loom.core.color.Color` | the accent: the border and title of the focused widget, and a key's name |
 | `on_primary` | `loom.core.color.Color` | text drawn over primary |
+| `selected` | `loom.core.color.Color` | behind the selected row of the widget with the focus |
+| `on_selected` | `loom.core.color.Color` | text drawn over selected |
+| `idle` | `loom.core.color.Color` | behind the selected row of a widget without the focus |
 | `text` | `loom.core.color.Color` | body text |
 | `muted` | `loom.core.color.Color` | hints, descriptions and other quiet text |
 | `border` | `loom.core.color.Color` | box lines of widgets without the focus |
@@ -82,6 +90,30 @@ a look: color roles and a line set
 | `warning` | `loom.core.color.Color` | caution |
 | `danger` | `loom.core.color.Color` | destructive actions, errors, and removed lines of a diff |
 | `lines` | `loom.core.lines.Lines` | the line set boxes and rules are drawn with |
+
+### Tone
+
+```mach
+pub tag Tone: u8 {
+    text;
+    muted;
+    accent;
+    success;
+    warning;
+    danger;
+}
+```
+
+what a piece of text is, which a theme gives a color
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `text` |  | body text |
+| `muted` |  | quiet, of less account |
+| `accent` |  | the one in use or in question |
+| `success` |  | gone well, or added |
+| `warning` |  | wants attention |
+| `danger` |  | gone wrong, or removed |
 
 ## Functions
 
@@ -124,6 +156,20 @@ quiet text: hints and descriptions
 | `t` | the theme |
 | **returns** | the style |
 
+### toned
+
+```mach
+pub fun toned(t: *Theme, tone: Tone) loom.core.cell.Style
+```
+
+text of a tone
+
+| Parameter | |
+| :--- | :--- |
+| `t` | the theme |
+| `tone` | what the text is |
+| **returns** | the style |
+
 ### title
 
 ```mach
@@ -158,7 +204,7 @@ box lines
 pub fun selected(t: *Theme, focused: bool) loom.core.cell.Style
 ```
 
-a selected row: the accent while its widget holds the focus, raised otherwise
+a selected row, told apart by whether its widget holds the focus
 
 | Parameter | |
 | :--- | :--- |

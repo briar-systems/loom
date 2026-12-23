@@ -185,54 +185,84 @@ fun unpair(b: *Buffer, x: i32, y: i32) {
 # s:   the style
 # ret: the columns it advances, its display width
 pub fun put(b: *Buffer, x: i32, y: i32, cp: u32, s: cell.Style) i32 {
-    val wd: u8 = width.of(cp);
-    if (wd == 0) { ret 0; }
+    var bytes: [4]u8;
+    val n:     usize = utf8.encode(cp, ?bytes[0], 4);
 
-    if (wd == 2 && !(visible(b, x, y) && visible(b, x + 1, y))) {
+    ret char(b, x, y, ?bytes[0], width.Char{len: n, width: width.of(cp)}, s);
+}
+
+# write one character at a position in a style
+#
+# a wide character needs both its cells inside the clip, and draws as a
+# space in its visible half when it has only one.
+# ---
+# b:   the buffer
+# x:   the column
+# y:   the row
+# t:   its utf-8
+# c:   its bytes and cells, as width.next measured it
+# s:   the style
+# ret: the columns it advances, its display width
+pub fun char(b: *Buffer, x: i32, y: i32, t: *u8, c: width.Char, s: cell.Style) i32 {
+    if (c.width == 0) { ret 0; }
+
+    if (c.width == 2 && !(visible(b, x, y) && visible(b, x + 1, y))) {
         put(b, x, y, ' ', s);
         put(b, x + 1, y, ' ', s);
         ret 2;
     }
-    if (!visible(b, x, y)) { ret wd::i32; }
+    if (!visible(b, x, y)) { ret c.width::i32; }
 
     unpair(b, x, y);
-    if (wd == 2) { unpair(b, x + 1, y); }
+    if (c.width == 2) { unpair(b, x + 1, y); }
 
-    val c: *cell.Cell = at(b, x, y);
-    c.len   = utf8.encode(cp, ?c.glyph[0], cell.GLYPH)::u8;
-    c.width = wd;
-    c.style = s;
+    val to: *cell.Cell = at(b, x, y);
+    ink(to, t, c.len);
+    to.width = c.width;
+    to.reach = c.reach;
+    to.style = s;
 
-    if (wd == 2) {
-        val t: *cell.Cell = at(b, x + 1, y);
-        t.len   = 0;
-        t.width = 0;
-        t.style = s;
+    if (c.width == 2) {
+        val half: *cell.Cell = at(b, x + 1, y);
+        half.len   = 0;
+        half.width = 0;
+        half.reach = 0;
+        half.style = s;
     }
 
-    ret wd::i32;
+    ret c.width::i32;
 }
 
-# join a combining mark to the cell at a position
+# set a cell's glyph to a character, as many of its code points as there is room for
+#
+# a joiner is never the last of an emoji, as a terminal would join the next cell to it.
 # ---
-# b:  the buffer
-# x:  the column of the cell it joins
-# y:  the row
-# cp: the mark
-fun join(b: *Buffer, x: i32, y: i32, cp: u32) {
-    if (!visible(b, x, y)) { ret; }
-    val c: *cell.Cell = at(b, x, y);
-    if (c.len == 0) { ret; }
-
-    var bytes: [4]u8;
-    val n:     usize = utf8.encode(cp, ?bytes[0], 4);
-    if (c.len::usize + n > cell.GLYPH) { ret; }
-    var i: usize = 0;
-    for (i < n) {
-        c.glyph[c.len::usize + i] = bytes[i];
-        i                         = i + 1;
+# c: the cell
+# t: the character's utf-8
+# n: how many bytes
+fun ink(c: *cell.Cell, t: *u8, n: usize) {
+    var cp:   utf8.Codepoint = 0;
+    var took: usize          = utf8.decode(t, n, ?cp);
+    if (took == 0) {
+        c.len = utf8.encode(utf8.REPLACEMENT, ?c.glyph[0], cell.GLYPH)::u8;
+        ret;
     }
-    c.len = c.len + n::u8;
+
+    val picture: bool  = n > took && width.is_picture(cp);
+    var len:     usize = 0;
+    var i:       usize = 0;
+    for (took > 0 && i + took <= cell.GLYPH) {
+        i = i + took;
+        if (!picture || cp != width.JOINER) { len = i; }
+        took = utf8.decode(?t[i], n - i, ?cp);
+    }
+
+    i = 0;
+    for (i < len) {
+        c.glyph[i] = t[i];
+        i          = i + 1;
+    }
+    c.len = len::u8;
 }
 
 # write n bytes of utf-8 text from a position, stopping at a column
@@ -246,31 +276,18 @@ fun join(b: *Buffer, x: i32, y: i32, cp: u32) {
 # end: the column it stops before, a character that would cross it left out
 # ret: the column after the last character written
 pub fun text_to(b: *Buffer, x: i32, y: i32, s: *u8, n: usize, st: cell.Style, end: i32) i32 {
-    var cx:   i32   = x;
-    var last: i32   = x - 1;
-    var i:    usize = 0;
+    val blank: [1]u8 = " ";
+    var cx:    i32   = x;
+    var i:     usize = 0;
     for (i < n) {
-        var cp:   utf8.Codepoint = 0;
-        var took: usize          = utf8.decode(?s[i], n - i, ?cp);
-        if (took == 0) {
-            took = 1;
-            cp   = utf8.REPLACEMENT;
-        }
-        i = i + took;
+        var t: *u8        = ?s[i];
+        val c: width.Char = width.next(t, n - i);
+        i = i + c.len;
 
-        if (cp == '\t')           { cp = ' '; }
-        if (width.is_control(cp)) { cnt; }
+        if (t[0] == '\t')            { t = ?blank[0]; }
+        if (cx + c.width::i32 > end) { brk; }
 
-        val wd: i32 = width.of(cp)::i32;
-        if (wd == 0) {
-            if (last >= x) { join(b, last, y, cp); }
-            cnt;
-        }
-        if (cx + wd > end) { brk; }
-
-        put(b, cx, y, cp, st);
-        last = cx;
-        cx   = cx + wd;
+        cx = cx + char(b, cx, y, t, c, st);
     }
 
     ret cx;

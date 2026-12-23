@@ -2,7 +2,7 @@
 
 # loom.core.decode
 
-the input decoder: terminal bytes in, key presses and pastes out
+the input decoder: terminal bytes in, key presses, pointer events and pastes out
 
 a terminal sends a key as utf-8, a control byte, or an escape sequence: CSI
 (ESC [) and SS3 (ESC O) for the arrows, home and end, page up and down,
@@ -10,6 +10,8 @@ insert and delete and the function keys, with xterm's modifier parameter,
 the linux console's ESC [ [ A for F1, and CSI u for keys a terminal reports
 that way. ESC before a key is alt held with it. a bracketed paste arrives
 between CSI 200 ~ and CSI 201 ~ and is collected whole, never read as keys.
+the pointer arrives in the SGR encoding, CSI \< button ; column ; row and a
+final M for a press or a move and m for a release.
 
 bytes are fed as they are read and events taken one at a time. a read can
 end inside a sequence or a character, so next waits for the rest. an ESC on
@@ -54,6 +56,7 @@ Uses types from [`loom.core.io`](io.md).
 pub tag Event: u8 {
     key: loom.core.io.Key;
     paste;
+    mouse: loom.core.io.Mouse;
 }
 ```
 
@@ -63,6 +66,7 @@ one decoded event
 | :--- | :--- | :--- |
 | `key` | `loom.core.io.Key` | a key press |
 | `paste` |  | a bracketed paste ended, its text appended to the decoder's paste |
+| `mouse` | `loom.core.io.Mouse` | a pointer event, its clicks left for the host to count |
 
 ### Step
 

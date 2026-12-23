@@ -23,7 +23,6 @@ use loom.widgets.paint;
 use loom.widgets.rows;
 #[testing]
 use allo: std.allocator;
-use std.text.utf8;
 
 # columns a tab advances to a multiple of
 val TAB: i32 = 4;
@@ -73,22 +72,17 @@ fun draw_line(u: *ui.Ui, r: geom.Rect, s: *u8, n: usize, left: i32, st: cell.Sty
     var col: i32   = 0;
     var i:   usize = 0;
     for (i < n) {
-        var cp:  u32   = 0;
-        var len: usize = utf8.decode(?s[i], n - i, ?cp);
-        if (len == 0) {
-            cp  = 0xFFFD;
-            len = 1;
-        }
-        i = i + len;
+        val t: *u8        = ?s[i];
+        val c: width.Char = width.next(t, n - i);
+        i = i + c.len;
 
-        if (cp == '\t') {
+        if (t[0] == '\t') {
             col = (col / TAB + 1) * TAB;
             cnt;
         }
-        if (width.is_control(cp)) { cnt; }
 
-        val w: i32 = width.of(cp)::i32;
-        if (col >= left && col - left + w <= r.w) { buffer.put(?u.buf, r.x + col - left, r.y, cp, st); }
+        val w: i32 = c.width::i32;
+        if (col >= left && col - left + w <= r.w) { buffer.char(?u.buf, r.x + col - left, r.y, t, c, st); }
         col = col + w;
     }
 

@@ -20,13 +20,19 @@ after it acts on them again: an app checks its own shortcuts after the
 widgets. while a text field holds the focus, plain characters are typing
 and key never reports them.
 
+the pointer follows the same rules. its events reach only the widgets of the
+topmost layer, a widget takes the ones it acts on, and a press over a tab
+stop gives that stop the focus. a widget that follows a drag captures the
+pointer on the press, and the moves and the release are then its own
+wherever the pointer goes.
+
 Source: [`src/core/ui.mach`](../../../src/core/ui.mach)
 
 Uses types from [`loom.core.buffer`](buffer.md), [`loom.core.cell`](cell.md), [`loom.core.geom`](geom.md), [`loom.core.io`](io.md), [`loom.core.state`](state.md), [`loom.core.theme`](theme.md).
 
 | Type | | |
 | :--- | :--- | :--- |
-| [`Response`](#response) | `rec` | what one widget did with the keyboard this frame, the value every widget returns |
+| [`Response`](#response) | `rec` | what one widget did with the input this frame, the value every widget returns |
 | [`Size`](#size) | `tag` | a size a widget asks the layout for along one axis |
 | [`Axis`](#axis) | `tag` | the direction a layout frame places items in |
 | [`Frame`](#frame) | `rec` | one level of layout: a content box and a pen moving through it |
@@ -52,6 +58,14 @@ Uses types from [`loom.core.buffer`](buffer.md), [`loom.core.cell`](cell.md), [`
 | [`take`](#take) | take a key pressed with no modifiers |
 | [`key_at`](#key_at) | the untaken key at an index of this frame's input, for a widget that reads every key, as a field does |
 | [`take_at`](#take_at) | take the key at an index of this frame's input |
+| [`mouse_at`](#mouse_at) | the untaken pointer event at an index of this frame's input, for a widget that reads them all |
+| [`take_mouse`](#take_mouse) | take the pointer event at an index of this frame's input |
+| [`pressed`](#pressed) | take a press of a button inside a rect, so nothing after acts on it |
+| [`wheel`](#wheel) | take every turn of the wheel over a rect |
+| [`capture`](#capture) | hold the pointer for an id from a press it took until the release: every move and the release are then that id's, through drag, wherever the pointer goes |
+| [`captured`](#captured) | whether an id holds the pointer |
+| [`drag`](#drag) | take the next move or release of a pointer an id holds |
+| [`hovered`](#hovered) | whether the pointer was last seen over a rect, known only as well as the host tracks it |
 | [`begin_layer`](#begin_layer) | open a layer drawn above everything before it, as a popup or dialog does |
 | [`end_layer`](#end_layer) | close a layer begin_layer opened |
 | [`push_clip`](#push_clip) | draw only inside a rect until pop_clip |
@@ -89,10 +103,12 @@ pub rec Response {
     focused:   bool;
     changed:   bool;
     activated: bool;
+    clicked:   bool;
+    menu:      bool;
 }
 ```
 
-what one widget did with the keyboard this frame, the value every widget returns
+what one widget did with the input this frame, the value every widget returns
 
 | Field | Type | |
 | :--- | :--- | :--- |
@@ -101,6 +117,8 @@ what one widget did with the keyboard this frame, the value every widget returns
 | `focused` | `bool` | it holds the keyboard focus |
 | `changed` | `bool` | it changed the value it edits |
 | `activated` | `bool` | enter was pressed on it, or it was chosen |
+| `clicked` | `bool` | a button was pressed over it |
+| `menu` | `bool` | the right button was pressed over it, which asks what can be done with it |
 
 ### Size
 
@@ -206,6 +224,10 @@ pub rec Ui {
     stops:  std.collections.vector.Vector[Stop];
     before: std.collections.vector.Vector[Stop];
     taken:  std.collections.vector.Vector[bool];
+    grabs:  std.collections.vector.Vector[bool];
+    held:   u64;
+    px:     i32;
+    py:     i32;
     screen: loom.core.geom.Rect;
     frame:  u64;
     focus:  u64;
@@ -238,6 +260,10 @@ one ui: its input, output, cells, state and the stacks a frame opens
 | `stops` | `std.collections.vector.Vector[Stop]` | tab stops this frame |
 | `before` | `std.collections.vector.Vector[Stop]` | tab stops the frame before, which tab moves through |
 | `taken` | `std.collections.vector.Vector[bool]` | per key of this frame's input, whether a widget took it |
+| `grabs` | `std.collections.vector.Vector[bool]` | per pointer event of this frame's input, whether a widget took it |
+| `held` | `u64` | the id that captured the pointer, 0 for none |
+| `px` | `i32` | the column the pointer was last seen at |
+| `py` | `i32` | the row the pointer was last seen at |
 | `screen` | `loom.core.geom.Rect` | the whole terminal |
 | `frame` | `u64` | frames run so far |
 | `focus` | `u64` | the id holding the keyboard focus, 0 for none |
@@ -340,12 +366,15 @@ pub fun interact(ui: *Ui, id: u64, r: loom.core.geom.Rect) Response
 
 claim the keyboard focus as a tab stop and report whether the id holds it
 
+a press over the rect gives the id the focus at once and is left untaken, for the widget
+to act on.
+
 | Parameter | |
 | :--- | :--- |
 | `ui` | the ui |
 | `id` | the widget's id |
 | `r` | the rect it took |
-| **returns** | its response, focused filled in |
+| **returns** | its response, focused and clicked filled in |
 
 ### focus
 
@@ -485,6 +514,118 @@ take the key at an index of this frame's input
 | :--- | :--- |
 | `ui` | the ui |
 | `i` | the index |
+
+### mouse_at
+
+```mach
+pub fun mouse_at(ui: *Ui, i: usize) *loom.core.io.Mouse
+```
+
+the untaken pointer event at an index of this frame's input, for a widget that reads them all
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `i` | the index, below in.nmouse |
+| **returns** | the event, or nil when taken or outside the topmost layer |
+
+### take_mouse
+
+```mach
+pub fun take_mouse(ui: *Ui, i: usize)
+```
+
+take the pointer event at an index of this frame's input
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `i` | the index |
+
+### pressed
+
+```mach
+pub fun pressed(ui: *Ui, r: loom.core.geom.Rect, button: u8) *loom.core.io.Mouse
+```
+
+take a press of a button inside a rect, so nothing after acts on it
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `r` | the rect, as much of it as the clip shows |
+| `button` | the button, BUTTON_NONE for any |
+| **returns** | the press, or nil when there is none |
+
+### wheel
+
+```mach
+pub fun wheel(ui: *Ui, r: loom.core.geom.Rect) i32
+```
+
+take every turn of the wheel over a rect
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `r` | the rect, as much of it as the clip shows |
+| **returns** | the steps turned, down counted positive and up negative |
+
+### capture
+
+```mach
+pub fun capture(ui: *Ui, id: u64)
+```
+
+hold the pointer for an id from a press it took until the release: every move and the
+release are then that id's, through drag, wherever the pointer goes
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `id` | the id holding it |
+
+### captured
+
+```mach
+pub fun captured(ui: *Ui, id: u64) bool
+```
+
+whether an id holds the pointer
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `id` | the id |
+| **returns** | it captured the pointer and no release has come since, never for id 0 |
+
+### drag
+
+```mach
+pub fun drag(ui: *Ui, id: u64) *loom.core.io.Mouse
+```
+
+take the next move or release of a pointer an id holds
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `id` | the id holding it |
+| **returns** | the event, or nil when there is none or the id does not hold the pointer |
+
+### hovered
+
+```mach
+pub fun hovered(ui: *Ui, r: loom.core.geom.Rect) bool
+```
+
+whether the pointer was last seen over a rect, known only as well as the host tracks it
+
+| Parameter | |
+| :--- | :--- |
+| `ui` | the ui |
+| `r` | the rect, as much of it as the clip shows |
+| **returns** | it is over the rect and the widgets drawn now receive it |
 
 ### begin_layer
 

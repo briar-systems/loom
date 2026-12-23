@@ -12,7 +12,7 @@ nothing, and a malformed byte draws as U+FFFD.
 
 Source: [`src/core/buffer.mach`](../../../src/core/buffer.mach)
 
-Uses types from [`loom.core.cell`](cell.md), [`loom.core.geom`](geom.md), [`loom.core.lines`](lines.md).
+Uses types from [`loom.core.cell`](cell.md), [`loom.core.geom`](geom.md), [`loom.core.lines`](lines.md), [`loom.core.width`](width.md).
 
 | Type | | |
 | :--- | :--- | :--- |
@@ -29,6 +29,7 @@ Uses types from [`loom.core.cell`](cell.md), [`loom.core.geom`](geom.md), [`loom
 | [`push_clip`](#push_clip) | narrow the clip to its overlap with a rect |
 | [`set_clip`](#set_clip) | set the clip, cut to the buffer |
 | [`put`](#put) | write one code point at a position in a style |
+| [`char`](#char) | write one character at a position in a style |
 | [`text_to`](#text_to) | write n bytes of utf-8 text from a position, stopping at a column |
 | [`text`](#text) | write n bytes of utf-8 text from a position to the edge of the clip |
 | [`fill`](#fill) | fill a rect with one code point in a style |
@@ -194,6 +195,27 @@ space in its visible half when it has only one.
 | `x` | the column |
 | `y` | the row |
 | `cp` | the code point, of width 1 or 2 |
+| `s` | the style |
+| **returns** | the columns it advances, its display width |
+
+### char
+
+```mach
+pub fun char(b: *Buffer, x: i32, y: i32, t: *u8, c: loom.core.width.Char, s: loom.core.cell.Style) i32
+```
+
+write one character at a position in a style
+
+a wide character needs both its cells inside the clip, and draws as a
+space in its visible half when it has only one.
+
+| Parameter | |
+| :--- | :--- |
+| `b` | the buffer |
+| `x` | the column |
+| `y` | the row |
+| `t` | its utf-8 |
+| `c` | its bytes and cells, as width.next measured it |
 | `s` | the style |
 | **returns** | the columns it advances, its display width |
 

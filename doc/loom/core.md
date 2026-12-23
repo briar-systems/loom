@@ -17,13 +17,13 @@ Source: [`src/core.mach`](../../src/core.mach)
 | :--- | :--- | :--- | :--- |
 | `geom` | `module` | [`loom.core.geom`](core/geom.md) | geometry in cells: rects on the terminal grid and the arithmetic layout needs |
 | `color` | `module` | [`loom.core.color`](core/color.md) | colors: the terminal's default, its 16 named colors, the 256-color palette and 24-bit rgb, and how each degrades to what a terminal can show |
-| `width` | `module` | [`loom.core.width`](core/width.md) | display width: how many terminal cells a code point or a run of utf-8 takes |
+| `width` | `module` | [`loom.core.width`](core/width.md) | display width: how many terminal cells a code point, a character or a run of utf-8 takes |
 | `cell` | `module` | [`loom.core.cell`](core/cell.md) | cells: what one position of the terminal grid holds |
 | `lines` | `module` | [`loom.core.lines`](core/lines.md) | line sets: the characters boxes and rules are drawn with |
 | `buffer` | `module` | [`loom.core.buffer`](core/buffer.md) | the cell buffer: a grid of cells a frame draws into |
 | `render` | `module` | [`loom.core.render`](core/render.md) | the renderer: a frame's cells in, the VT bytes that draw them out |
 | `io` | `module` | [`loom.core.io`](core/io.md) | the host contract: what a frame reads in and what it hands back |
-| `decode` | `module` | [`loom.core.decode`](core/decode.md) | the input decoder: terminal bytes in, key presses and pastes out |
+| `decode` | `module` | [`loom.core.decode`](core/decode.md) | the input decoder: terminal bytes in, key presses, pointer events and pastes out |
 | `session` | `module` | [`loom.core.session`](core/session.md) | the session: the terminal a program draws on, from enter to leave |
 | `id` | `module` | [`loom.core.id`](core/id.md) | widget ids: 64-bit hashes of keys under a parent scope, never zero |
 | `state` | `module` | [`loom.core.state`](core/state.md) | state that outlives a frame, kept by widget id and type |
@@ -46,7 +46,7 @@ Source: [`src/core.mach`](../../src/core.mach)
 | `draw` | `fun` | [`loom.core.session.draw`](core/session.md#draw) | draw a frame: diff its cells against the screen and write the change in one write |
 | `supported` | `fun` | [`loom.core.session.supported`](core/session.md#supported) | whether this terminal can host a session, and why not |
 | `Ui` | `rec` | [`loom.core.ui.Ui`](core/ui.md#ui) | one ui: its input, output, cells, state and the stacks a frame opens |
-| `Response` | `rec` | [`loom.core.ui.Response`](core/ui.md#response) | what one widget did with the keyboard this frame, the value every widget returns |
+| `Response` | `rec` | [`loom.core.ui.Response`](core/ui.md#response) | what one widget did with the input this frame, the value every widget returns |
 | `Size` | `tag` | [`loom.core.ui.Size`](core/ui.md#size) | a size a widget asks the layout for along one axis |
 | `init` | `fun` | [`loom.core.ui.init`](core/ui.md#init) | open a ui with the default theme |
 | `free` | `fun` | [`loom.core.ui.free`](core/ui.md#free) | release everything the ui keeps |

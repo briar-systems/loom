@@ -9,7 +9,9 @@ the rows inside it, so a million rows cost what the visible ones cost. next
 pins each row's rect in the layout, so a widget drawn after it lands in the
 row. select is the shared single-selection model: it highlights the row and,
 while the viewport holds the focus, moves the selection on the arrows, page
-keys, home and end, scrolling it into view. the view is one tab stop.
+keys, home and end, scrolling it into view. the view is one tab stop. the
+wheel scrolls the viewport, a press on a row selects it and a double click
+activates it.
 
 Source: [`src/widgets/rows.mach`](../../../src/widgets/rows.mach)
 
@@ -24,13 +26,19 @@ Uses types from [`loom.core.cell`](../core/cell.md), [`loom.core.geom`](../core/
 | [`begin`](#begin) | open a view of count rows in a viewport h rows tall |
 | [`begin_id`](#begin_id) | open a view under an id already made, as a tree or table does |
 | [`next`](#next) | move to the next visible row, pinning its rect in the layout, false when none remain |
-| [`reveal`](#reveal) | scroll so row i is inside the viewport, from the next frame |
+| [`reveal`](#reveal) | scroll so row i is inside the viewport, from the next frame, which is asked for only when the viewport moved |
 | [`apply`](#apply) | move the selection by this frame's keys, once per frame |
 | [`style`](#style) | the text style of the current row: the selection's when it is selected, body text otherwise |
 | [`select`](#select) | highlight the current row when it is the selection, moving the selection by this frame's keys first |
 | [`end`](#end) | close the view and draw its scroll bar |
 
 ---
+
+## Constants
+
+| Name | Type | Value | |
+| :--- | :--- | :--- | :--- |
+| `WHEEL` | `usize` | `3` | rows one step of the wheel scrolls |
 
 ## Types
 
@@ -128,7 +136,8 @@ move to the next visible row, pinning its rect in the layout, false when none re
 pub fun reveal(u: *loom.core.ui.Ui, r: *Rows, i: usize)
 ```
 
-scroll so row i is inside the viewport, from the next frame
+scroll so row i is inside the viewport, from the next frame, which is asked for only when
+the viewport moved
 
 | Parameter | |
 | :--- | :--- |
@@ -177,12 +186,15 @@ pub fun select(u: *loom.core.ui.Ui, r: *Rows, selected: *usize) loom.core.ui.Res
 
 highlight the current row when it is the selection, moving the selection by this frame's keys first
 
+a press on the row selects it, and the second press of a double click activates it. a
+press of the right button selects it too and asks for its menu, and is not a click.
+
 | Parameter | |
 | :--- | :--- |
 | `u` | the ui the view is in |
 | `r` | the view, on the row to claim |
 | `selected` | the selection, count or more for none |
-| **returns** | the row's response: changed when the selection moved, activated on enter over it |
+| **returns** | the row's response: changed when the selection moved, activated on enter or a double click over it, clicked when a press landed on it, menu when the right button's did |
 
 ### end
 

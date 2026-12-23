@@ -1,6 +1,6 @@
 # loom
 
-Version 0.1.2.
+Version 0.3.0.
 
 | Artifact | Kind | Entry |
 | :--- | :--- | :--- |

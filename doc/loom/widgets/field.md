@@ -7,10 +7,10 @@ a single-line text field with completion
 the field edits a caller's byte buffer in place and keeps its caret and
 scroll in the state store. while it holds the focus it reads every key: a
 plain character types, the arrows, home and end move, backspace and delete
-erase, and the readline keys work (ctrl-a, ctrl-e, ctrl-b, ctrl-f, ctrl-d,
-ctrl-u, ctrl-k, ctrl-w). a bracketed paste inserts with its line breaks
-dropped. enter activates. keys it does not use, escape among them, are left
-for the app.
+erase, and the readline keys work (ctrl-e, ctrl-b, ctrl-f, ctrl-d, ctrl-u, ctrl-k,
+ctrl-w). control or alt with backspace or delete takes a word, and control with left or
+right moves by one. a bracketed paste inserts with its line breaks dropped. enter activates.
+keys it does not use, escape among them, are left for the app.
 
 completion reads candidates through a source. tab completes the longest
 prefix the candidates share, then cycles through them, and while the caret
@@ -29,9 +29,10 @@ Uses types from [`loom.core.ui`](../core/ui.md).
 | Functions | |
 | :--- | :--- |
 | [`text`](#text-1) | a text over a caller's buffer, holding the str it starts with |
+| [`select_all`](#select_all) | have a text's field select all of it, so typing replaces what it starts with |
 | [`set`](#set) | replace a text's bytes, cut at a code point to fit |
-| [`prev_cp`](#prev_cp) | the offset of the code point before i |
-| [`next_cp`](#next_cp) | the offset of the code point after i |
+| [`prev`](#prev) | the offset of the character before i, as a reader sees characters |
+| [`next`](#next) | the offset of the character after i, as a reader sees characters |
 | [`insert`](#insert) | insert bytes at an offset when they fit whole |
 | [`remove`](#remove) | remove the bytes from lo up to hi |
 | [`field`](#field) | a single-line text field over a caller's text |
@@ -47,6 +48,7 @@ pub rec Text {
     data: *u8;
     len:  usize;
     cap:  usize;
+    all:  bool;
 }
 ```
 
@@ -60,6 +62,7 @@ so holds at most cap - 1 bytes.
 | `data` | `*u8` | the bytes |
 | `len` | `usize` | bytes used |
 | `cap` | `usize` | bytes of room, the zero byte counted |
+| `all` | `bool` | the field selects the whole text when it next draws, as select_all asks |
 
 ### Complete
 
@@ -96,6 +99,14 @@ a text over a caller's buffer, holding the str it starts with
 | `s` | the starting text, or nil, cut to fit |
 | **returns** | the text |
 
+### select_all
+
+```mach
+pub fun select_all(t: *Text)
+```
+
+have a text's field select all of it, so typing replaces what it starts with
+
 ### set
 
 ```mach
@@ -110,33 +121,33 @@ replace a text's bytes, cut at a code point to fit
 | `s` | the bytes |
 | `n` | how many |
 
-### prev_cp
+### prev
 
 ```mach
-pub fun prev_cp(t: *Text, i: usize) usize
+pub fun prev(t: *Text, i: usize) usize
 ```
 
-the offset of the code point before i
+the offset of the character before i, as a reader sees characters
 
 | Parameter | |
 | :--- | :--- |
 | `t` | the text |
 | `i` | an offset |
-| **returns** | the start of the code point before it, 0 at the start |
+| **returns** | the start of the character before it, 0 at the start |
 
-### next_cp
+### next
 
 ```mach
-pub fun next_cp(t: *Text, i: usize) usize
+pub fun next(t: *Text, i: usize) usize
 ```
 
-the offset of the code point after i
+the offset of the character after i, as a reader sees characters
 
 | Parameter | |
 | :--- | :--- |
 | `t` | the text |
 | `i` | an offset |
-| **returns** | the start of the code point after it, len at the end |
+| **returns** | the start of the character after it, len at the end |
 
 ### insert
 

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `width.next` finds the character a text starts with as a reader sees characters, its bytes and its cells: a letter and its marks, a flag, an emoji with a skin tone or joined from others (#13). `buffer.char` draws one.
+
+### Changed
+
+- **Breaking:** `field.prev_cp` and `field.next_cp` are `field.prev` and `field.next`, and step over a whole character. The caret, backspace and delete of a text field go by them, so an emoji is erased whole (#13).
+- **Breaking:** a `Cell` holds up to 40 bytes, room for the longest emoji, and has `reach`, the most columns a terminal may draw it in (#13).
+
+### Fixed
+
+- An emoji of several code points takes two cells, where a family took eight and a symbol made an emoji, as a warning sign, took one. What follows one is drawn in its place in every terminal, those that draw it in more or fewer cells among them (#13).
+- A combining mark in the last column is drawn on its letter, where tmux put it on the letter before (#13).
+- A tab counts as the one cell it is drawn in by `buffer.text` when a text is measured (#13).
+
 ## [0.3.0] - 2026-12-22
 
 ### Changed

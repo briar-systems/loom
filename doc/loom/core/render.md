@@ -11,6 +11,17 @@ an SGR where its style differs from the pen, then the glyph. a frame's bytes
 are one synchronized update (mode 2026), which a terminal without it
 ignores. a resize, or invalidate, redraws every cell over a cleared screen.
 
+some emoji take more or fewer cells in one terminal than in another, and there is
+no asking which. around one the cells it is to have are blanked first, the cursor
+is moved to what follows it, and the cells another terminal may have drawn it over
+are written again, so that all is in its place whichever it is. against the right
+edge there is nothing to write again, and only the first part of one is drawn.
+
+the terminal is one that does not wrap at the right edge (mode 7 reset), as a
+session leaves it. one that does not wrap leaves its cursor on the last column
+after writing there, and some then combine a mark with the cell before, so wrapping
+is on for as long as a character of several code points is written there.
+
 colors degrade to the renderer's depth. on a mono terminal a cell with a
 background draws in reverse video, so a selection still shows.
 

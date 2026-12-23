@@ -6,7 +6,8 @@ the session: the terminal a program draws on, from enter to leave
 
 enter takes the terminal over: raw mode with every key arriving as bytes,
 escape-sequence output, the alternate screen, the cursor hidden, line wrap
-off and, when asked, bracketed paste. leave puts back every part of that
+off and, when asked, bracketed paste, pointer reports and keys told apart by
+their modifiers. leave puts back every part of that
 enter changed, whatever it got through, so a caller pairs the two with
 `fin { session.leave(?s); }` right after a successful enter.
 
@@ -28,6 +29,7 @@ Uses types from [`loom.core.buffer`](buffer.md), [`loom.core.color`](color.md), 
 | :--- | :--- | :--- |
 | [`Unsupported`](#unsupported) | `tag` | why a terminal cannot host a session |
 | [`Error`](#error) | `tag` | how a session failed |
+| [`Track`](#track) | `tag` | how much of the pointer a session asks the terminal to report |
 | [`Options`](#options) | `rec` | what a session turns on |
 | [`Caps`](#caps) | `rec` | what the terminal can show, read from the environment |
 | [`Session`](#session) | `rec` | a terminal taken over by enter |
@@ -42,6 +44,10 @@ Uses types from [`loom.core.buffer`](buffer.md), [`loom.core.color`](color.md), 
 | [`enter`](#enter) | take the terminal over |
 | [`leave`](#leave) | give the terminal back as enter found it and release what the session keeps |
 | [`poll`](#poll) | wait for input, decode it and ask the terminal its size |
+| [`input`](#input) | what was gathered since the last poll, with anything pushed since |
+| [`push_key`](#push_key) | add a key to what this poll gathered, as though the terminal had sent it |
+| [`push_mouse`](#push_mouse) | add a pointer event to what this poll gathered |
+| [`push_paste`](#push_paste) | add pasted text to what this poll gathered |
 | [`draw`](#draw) | draw a frame: diff its cells against the screen and write the change in one write |
 | [`invalidate`](#invalidate) | redraw every cell on the next draw, as after something else wrote to the screen |
 
@@ -53,6 +59,7 @@ Uses types from [`loom.core.buffer`](buffer.md), [`loom.core.color`](color.md), 
 | :--- | :--- | :--- | :--- |
 | `ESC_MS` | `i64` | `25` | milliseconds an ESC waits for the rest of a sequence |
 | `READ_CAP` | `usize` | `1024` | bytes read from the terminal at a time |
+| `CLICK_MS` | `i64` | `400` | milliseconds between presses that still count as one run of clicks |
 
 ## Types
 
@@ -94,11 +101,33 @@ how a session failed
 | `native` | `std.terminal.error.TermError` | a terminal call failed |
 | `alloc` | `std.allocator.Error` | the allocator refused |
 
+### Track
+
+```mach
+pub tag Track: u8 {
+    off;
+    press;
+    drag;
+    motion;
+}
+```
+
+how much of the pointer a session asks the terminal to report
+
+| Case | Payload | |
+| :--- | :--- | :--- |
+| `off` |  | nothing |
+| `press` |  | presses, releases and the wheel |
+| `drag` |  | those, and moves while a button is held |
+| `motion` |  | those, and every move |
+
 ### Options
 
 ```mach
 pub rec Options {
     paste: bool;
+    mouse: Track;
+    keys:  bool;
 }
 ```
 
@@ -107,6 +136,8 @@ what a session turns on
 | Field | Type | |
 | :--- | :--- | :--- |
 | `paste` | `bool` | bracketed paste, so a paste arrives whole rather than as keys |
+| `mouse` | `Track` | pointer reports, as Input.mouse |
+| `keys` | `bool` | keys a terminal otherwise sends alike arrive apart where it can tell them: ctrl-i from tab, ctrl-m from enter, and ctrl-shift-p from ctrl-p. a terminal that cannot ignores it |
 
 ### Caps
 
@@ -131,6 +162,8 @@ pub rec Session {
     a:     *std.allocator.Allocator;
     dec:   loom.core.decode.Decoder;
     keys:  std.collections.vector.Vector[loom.core.io.Key];
+    mouse: std.collections.vector.Vector[loom.core.io.Mouse];
+    last:  Press;
     ren:   loom.core.render.Renderer;
     caps:  Caps;
     cols:  i32;
@@ -148,6 +181,8 @@ a terminal taken over by enter
 | `a` | `*std.allocator.Allocator` | the allocator |
 | `dec` | `loom.core.decode.Decoder` | the input decoder |
 | `keys` | `std.collections.vector.Vector[loom.core.io.Key]` | this poll's keys |
+| `mouse` | `std.collections.vector.Vector[loom.core.io.Mouse]` | this poll's pointer events |
+| `last` | `Press` | the last press, for counting clicks |
 | `ren` | `loom.core.render.Renderer` | the renderer, holding what the screen shows |
 | `caps` | `Caps` | what the terminal shows |
 | `cols` | `i32` | the terminal's columns at the last poll |
@@ -283,6 +318,65 @@ pointers into the session, valid until the next poll.
 | `s` | the session |
 | `timeout_ms` | milliseconds to wait at most, 0 to only look, negative to wait without limit |
 | **returns** | the frame's input, or a terminal call's failure |
+
+### input
+
+```mach
+pub fun input(s: *Session) loom.core.io.Input
+```
+
+what was gathered since the last poll, with anything pushed since
+
+the input holds pointers into the session, valid until the next poll or push.
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| **returns** | the frame's input |
+
+### push_key
+
+```mach
+pub fun push_key(s: *Session, k: loom.core.io.Key)
+```
+
+add a key to what this poll gathered, as though the terminal had sent it
+
+a host that takes input from somewhere other than the terminal, a script or another
+program, pushes it after a poll and reads the frame's input again with input.
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `k` | the key |
+
+### push_mouse
+
+```mach
+pub fun push_mouse(s: *Session, m: loom.core.io.Mouse)
+```
+
+add a pointer event to what this poll gathered. a press is counted against the one
+before it as the terminal's are, so two on a cell are a double click
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `m` | the event, its clicks filled in here |
+
+### push_paste
+
+```mach
+pub fun push_paste(s: *Session, text: *u8, n: usize)
+```
+
+add pasted text to what this poll gathered
+
+| Parameter | |
+| :--- | :--- |
+| `s` | the session |
+| `text` | the bytes, utf-8 |
+| `n` | how many |
 
 ### draw
 
