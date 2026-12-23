@@ -125,32 +125,31 @@ pub fun set(t: *Text, s: *u8, n: usize) {
     t.data[m] = 0;
 }
 
-# the offset of the code point before i
+# the offset of the character before i, as a reader sees characters
 # ---
 # t:   the text
 # i:   an offset
-# ret: the start of the code point before it, 0 at the start
-pub fun prev_cp(t: *Text, i: usize) usize {
-    if (i == 0) { ret 0; }
+# ret: the start of the character before it, 0 at the start
+pub fun prev(t: *Text, i: usize) usize {
+    var was: usize = 0;
+    var j:   usize = 0;
+    for (j < i && j < t.len) {
+        was = j;
+        j   = next(t, j);
+    }
 
-    var j: usize = i - 1;
-    for (j > 0 && utf8.is_continuation(t.data[j])) { j = j - 1; }
-
-    ret j;
+    ret was;
 }
 
-# the offset of the code point after i
+# the offset of the character after i, as a reader sees characters
 # ---
 # t:   the text
 # i:   an offset
-# ret: the start of the code point after it, len at the end
-pub fun next_cp(t: *Text, i: usize) usize {
+# ret: the start of the character after it, len at the end
+pub fun next(t: *Text, i: usize) usize {
     if (i >= t.len) { ret t.len; }
 
-    var j: usize = i + 1;
-    for (j < t.len && utf8.is_continuation(t.data[j])) { j = j + 1; }
-
-    ret j;
+    ret i + width.next(?t.data[i], t.len - i).len;
 }
 
 # the start of the word before i
@@ -311,9 +310,9 @@ fun edit(t: *Text, k: *Kept, c: *Complete, ky: io.Key, rs: *ui.Response) bool {
         if (ky.code == io.KEY_HOME)          { k.caret = 0; }
         or (ky.code == io.KEY_END)           { k.caret = t.len; }
         or (ky.code == io.KEY_LEFT && words) { k.caret = word_left(t, k.caret); }
-        or (ky.code == io.KEY_LEFT)          { k.caret = prev_cp(t, k.caret); }
+        or (ky.code == io.KEY_LEFT)          { k.caret = prev(t, k.caret); }
         or (words)                           { k.caret = word_right(t, k.caret); }
-        or                                   { k.caret = next_cp(t, k.caret); }
+        or                                   { k.caret = next(t, k.caret); }
         ret true;
     }
     if (ctrl && ky.code == 'a') {
@@ -344,16 +343,16 @@ fun edit(t: *Text, k: *Kept, c: *Complete, ky: io.Key, rs: *ui.Response) bool {
         k.caret = lo;
     }
     or (ky.code == io.KEY_BACKSPACE && ky.mods == 0) {
-        val from: usize = prev_cp(t, k.caret);
+        val from: usize = prev(t, k.caret);
         remove(t, from, k.caret);
         k.caret = from;
     }
-    or (ky.code == io.KEY_DELETE && ky.mods == 0 || ctrl && ky.code == 'd') { remove(t, k.caret, next_cp(t, k.caret)); }
+    or (ky.code == io.KEY_DELETE && ky.mods == 0 || ctrl && ky.code == 'd') { remove(t, k.caret, next(t, k.caret)); }
     # a plain step out of a selection lands on the end it steps toward
     or (held && ky.code == io.KEY_LEFT && ky.mods == 0)                    { k.caret = lo; }
     or (held && ky.code == io.KEY_RIGHT && ky.mods == 0)                   { k.caret = hi; }
-    or (ky.code == io.KEY_LEFT && ky.mods == 0 || ctrl && ky.code == 'b')  { k.caret = prev_cp(t, k.caret); }
-    or (ky.code == io.KEY_RIGHT && ky.mods == 0 || ctrl && ky.code == 'f') { k.caret = next_cp(t, k.caret); }
+    or (ky.code == io.KEY_LEFT && ky.mods == 0 || ctrl && ky.code == 'b')  { k.caret = prev(t, k.caret); }
+    or (ky.code == io.KEY_RIGHT && ky.mods == 0 || ctrl && ky.code == 'f') { k.caret = next(t, k.caret); }
     or (ky.code == io.KEY_LEFT && ctrl)                                    { k.caret = word_left(t, k.caret); }
     or (ky.code == io.KEY_RIGHT && ctrl)                                   { k.caret = word_right(t, k.caret); }
     or (ky.code == io.KEY_HOME)                                            { k.caret = 0; }
@@ -395,7 +394,7 @@ fun sel_hi(k: *Kept) usize {
 fun offset_at(t: *Text, k: *Kept, area: geom.Rect, x: i32) usize {
     var at: usize = k.first;
     if (at > t.len) { at = t.len; }
-    for (at < t.len && area.x + width.text(?t.data[k.first], next_cp(t, at) - k.first) <= x) { at = next_cp(t, at); }
+    for (at < t.len && area.x + width.text(?t.data[k.first], next(t, at) - k.first) <= x) { at = next(t, at); }
 
     ret at;
 }
@@ -494,7 +493,7 @@ fun draw(u: *ui.Ui, area: geom.Rect, t: *Text, k: *Kept, hint: str, c: *Complete
     # the shown span starts where the caret stays in view, a cell left for it at the end
     if (k.caret < k.first) { k.first = k.caret; }
     for (k.first < k.caret && width.text(?t.data[k.first], k.caret - k.first) >= area.w) {
-        k.first = next_cp(t, k.first);
+        k.first = next(t, k.first);
     }
     if (k.first > t.len) { k.first = 0; }
 
@@ -630,6 +629,17 @@ test field__edits_and_completes {
     if (!done.activated) { ret 8; }
 
     ui.free(?u);
+}
+
+test prev_next__step_over_a_whole_character {
+    # a, 👍🏽, e and a combining acute
+    var buf: [32]u8;
+    var t:   Text = text(?buf[0], 32, "a\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBDe\xCC\x81");
+    if (next(?t, 0) != 1 || next(?t, 1) != 9 || next(?t, 9) != 12 || next(?t, 12) != 12) { ret 1; }
+    if (prev(?t, 12) != 9 || prev(?t, 9) != 1 || prev(?t, 1) != 0 || prev(?t, 0) != 0)   { ret 2; }
+
+    # and from inside one, to its ends
+    if (prev(?t, 5) != 1 || next(?t, 5) != 9) { ret 3; }
 }
 
 test field__selects_and_replaces {

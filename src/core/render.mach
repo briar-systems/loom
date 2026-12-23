@@ -7,6 +7,17 @@
 # are one synchronized update (mode 2026), which a terminal without it
 # ignores. a resize, or invalidate, redraws every cell over a cleared screen.
 #
+# some emoji take more or fewer cells in one terminal than in another, and there is
+# no asking which. around one the cells it is to have are blanked first, the cursor
+# is moved to what follows it, and the cells another terminal may have drawn it over
+# are written again, so that all is in its place whichever it is. against the right
+# edge there is nothing to write again, and only the first part of one is drawn.
+#
+# the terminal is one that does not wrap at the right edge (mode 7 reset), as a
+# session leaves it. one that does not wrap leaves its cursor on the last column
+# after writing there, and some then combine a mark with the cell before, so wrapping
+# is on for as long as a character of several code points is written there.
+#
 # colors degrade to the renderer's depth. on a mono terminal a cell with a
 # background draws in reverse video, so a selection still shows.
 
@@ -21,10 +32,12 @@ use std.types.string.str;
 use loom.core.buffer;
 use loom.core.cell;
 use loom.core.color;
+use loom.core.width;
 use allo: std.allocator;
 #[testing]
 use std.allocator.page;
 use vec: std.collections.vector;
+use std.text.utf8;
 
 # where the terminal's cursor shows after a frame
 # ---
@@ -148,6 +161,25 @@ fun num(r: *Renderer, v: u32) {
     }
 }
 
+# append a cell's glyph, or a space where it has none
+# ---
+# r:    the renderer
+# c:    the cell
+# edge: it ends at the right edge of the terminal
+fun glyph(r: *Renderer, c: *cell.Cell, edge: bool) {
+    if (c.len == 0) {
+        byte(r, ' ');
+        ret;
+    }
+
+    var n: usize = c.len::usize;
+    if (edge && c.reach > c.width) { n = width.part(?c.glyph[0], n); }
+    val wrap: bool = edge && n > utf8.byte_len(c.glyph[0]);
+    if (wrap) { put(r, "\x1b[?7h"); }
+    put_n(r, ?c.glyph[0], n);
+    if (wrap) { put(r, "\x1b[?7l"); }
+}
+
 # move the cursor to a cell
 fun goto(r: *Renderer, x: i32, y: i32) {
     put(r, "\x1b[");
@@ -261,11 +293,12 @@ pub fun frame(r: *Renderer, b: *buffer.Buffer, cur: Cursor) {
     var cy:    i32  = -1;
     var y:     i32  = 0;
     for (y < b.h) {
-        var x: i32 = 0;
+        var x:    i32 = 0;
+        var over: i32 = 0;  # the column after those an emoji may have been drawn over
         for (x < b.w) {
             val c: *cell.Cell = buffer.at(b, x, y);
             val f: *cell.Cell = buffer.at(?r.front, x, y);
-            if (c.width == 0 || cell.same(c, f)) {
+            if (c.width == 0 || x >= over && cell.same(c, f)) {
                 x = x + 1;
                 cnt;
             }
@@ -276,8 +309,12 @@ pub fun frame(r: *Renderer, b: *buffer.Buffer, cur: Cursor) {
                 pen   = c.style;
                 inked = true;
             }
-            if (c.len == 0) { byte(r, ' '); }
-            or              { put_n(r, ?c.glyph[0], c.len::usize); }
+            if (c.reach != 0) {
+                put(r, "  ");
+                goto(r, x, y);
+                over = x + c.reach::i32;
+            }
+            glyph(r, c, x + c.width::i32 >= b.w);
 
             @f = @c;
             var step: i32 = 1;
@@ -286,9 +323,11 @@ pub fun frame(r: *Renderer, b: *buffer.Buffer, cur: Cursor) {
                 if (t != nil) { @t = @buffer.at(b, x + 1, y); }
                 step = 2;
             }
-            x          = x + step;
-            cx         = x;
-            cy         = y;
+            x  = x + step;
+            cx = x;
+            cy = y;
+            # where the cursor was left is not known
+            if (c.reach != 0) { cx = -1; }
             r.cursor.x = cx;
             r.cursor.y = cy;
         }
@@ -385,6 +424,46 @@ test frame__writes_only_what_changed {
     buffer.reset(?b, 4, 1, cell.Style{});
     frame(?r, ?b, Cursor{show: true, x: 1, y: 1});
     if (!holds(?r, "\x1b[2J") || !holds(?r, "    ")) { ret 8; }
+
+    free(?r);
+    buffer.free(?b);
+}
+
+test frame__an_emoji_terminals_draw_apart_leaves_the_rest_in_place {
+    var a:    allo.Allocator;
+    val made: err[allo.Error] = page.make(?a);
+    if (sel made.err) { ret 1; }
+
+    var b: buffer.Buffer;
+    buffer.init(?b, ?a);
+    buffer.reset(?b, 8, 1, cell.Style{});
+    val plain: [8]u8 = "abcdefgh";
+    buffer.text(?b, 0, 0, ?plain[0], 8, cell.Style{});
+
+    var r: Renderer;
+    init(?r, ?a, color.Depth.ansi{});
+    val hidden: Cursor = Cursor{show: false, x: 0, y: 0};
+    frame(?r, ?b, hidden);
+
+    # 👍🏽 over b and c: blanked, drawn, and d and e after it written again, f not
+    val thumb: [8]u8 = "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD";
+    buffer.text(?b, 1, 0, ?thumb[0], 8, cell.Style{});
+    frame(?r, ?b, hidden);
+    if (!holds(?r, "\x1b[1;2H\x1b[0m  \x1b[1;2H\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD\x1b[1;4Hde\x1b[0m")) { ret 2; }
+
+    # against the edge only the thumb is drawn, and a mark is written with wrapping on
+    buffer.text(?b, 6, 0, ?thumb[0], 8, cell.Style{});
+    frame(?r, ?b, hidden);
+    if (!holds(?r, "\x1b[1;7H\xF0\x9F\x91\x8D\x1b[0m") || holds(?r, "?7h")) { ret 4; }
+    val acute: [3]u8 = "e\xCC\x81";
+    buffer.text(?b, 7, 0, ?acute[0], 3, cell.Style{});
+    frame(?r, ?b, hidden);
+    if (!holds(?r, "\x1b[?7he\xCC\x81\x1b[?7l")) { ret 5; }
+
+    # an emoji that has not changed is left alone
+    buffer.put(?b, 3, 0, 'x', cell.Style{});
+    frame(?r, ?b, hidden);
+    if (!holds(?r, "\x1b[1;4H\x1b[0mx\x1b[0m") || holds(?r, "\xF0")) { ret 3; }
 
     free(?r);
     buffer.free(?b);

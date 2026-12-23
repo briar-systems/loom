@@ -1,9 +1,18 @@
-# display width: how many terminal cells a code point or a run of utf-8 takes
+# display width: how many terminal cells a code point, a character or a run of utf-8 takes
 #
 # east asian wide and fullwidth characters take two cells, combining marks,
 # format characters and joining jamo take none, and the rest take one, by the
 # tables in loom.core.width.table that tools/width.py generates from the
 # unicode character database. controls take none here: a cell never holds one.
+#
+# what a reader sees as one character can be several code points: a letter and
+# its marks, a flag, or an emoji with a skin tone or joined from others. next
+# finds where it ends and its cells, and whatever measures, draws or edits text
+# goes by it, so all of them agree.
+#
+# terminals do not agree on every emoji. one may draw a family as one emoji and
+# another as four. such a character is given the cells the newer ones draw it in,
+# and says how far another may, so that the renderer can put right what follows.
 
 use std.types.bool.bool;
 use std.types.bool.false;
@@ -12,6 +21,10 @@ use std.types.size.usize;
 
 use loom.core.width.table;
 use std.text.utf8;
+#[testing]
+use std.types.string.str;
+#[testing]
+use std.types.string.str_len;
 
 fwd table.UNICODE;
 
@@ -57,6 +70,117 @@ pub fun of(cp: u32) u8 {
     ret 1;
 }
 
+pub val JOINER: u32 = 0x200D;  # zero width joiner
+val     TEXT:   u32 = 0xFE0E;  # the variation selector that asks for text
+val     EMOJI:  u32 = 0xFE0F;  # the variation selector that asks for the emoji
+
+# what a reader sees as one character
+# ---
+# len:   the bytes it takes, 0 only at the end of the text
+# width: the cells it takes: 0 for a control or marks with nothing to combine with, 1 or 2.
+#        a tab is 1, as one is drawn as a space where nothing sets it further
+# reach: the most cells a terminal may draw it in, 0 when all draw it in width
+pub rec Char {
+    len:   usize;
+    width: u8;
+    reach: u8;
+}
+
+# whether a code point is half of a flag
+fun is_flag(cp: u32) bool {
+    ret cp >= 0x1F1E6 && cp <= 0x1F1FF;
+}
+
+# whether a code point sets the skin tone of the emoji before it
+fun is_tone(cp: u32) bool {
+    ret cp >= 0x1F3FB && cp <= 0x1F3FF;
+}
+
+# whether a code point is a picture, which a zero width joiner joins to others
+pub fun is_picture(cp: u32) bool {
+    ret within(?table.PICTURE[0], $length_of(table.PICTURE), cp);
+}
+
+# the character that n bytes of utf-8 start with
+#
+# a malformed byte is one of its own, of one cell, as the replacement character
+# it is drawn as.
+# ---
+# s:   the text
+# n:   how many bytes
+# ret: its bytes and cells
+pub fun next(s: *u8, n: usize) Char {
+    var c: Char;
+    if (n == 0) { ret c; }
+
+    var first: utf8.Codepoint = 0;
+    c.len = utf8.decode(s, n, ?first);
+    if (c.len == 0) {
+        c.len   = 1;
+        c.width = 1;
+        ret c;
+    }
+    c.width = of(first);
+    if (first == '\t')     { c.width = 1; }
+    if (is_control(first)) { ret c; }
+    if (within(?table.HAND[0], $length_of(table.HAND), first)) {
+        c.width = 2;
+        c.reach = 2;
+    }
+    # most text is ascii, and nothing below U+0300 combines with what is before it
+    if (c.len == n || s[c.len] < 0xCC) { ret c; }
+
+    val picture: bool = is_picture(first);
+    var parts:   u8   = 1;      # the emoji a terminal that joins none draws
+    var joined:  bool = false;  # the code point before is a joiner
+    var loose:   bool = false;  # terminals disagree on its cells
+    for (c.len < n) {
+        var cp:   utf8.Codepoint = 0;
+        val took: usize          = utf8.decode(?s[c.len], n - c.len, ?cp);
+        if (took == 0 || is_control(cp)) { brk; }
+
+        val flag: bool = c.len == 4 && is_flag(first) && is_flag(cp);
+        if (flag || picture && (is_tone(cp) || joined && is_picture(cp))) {
+            c.width = 2;
+            loose   = true;
+            if (parts < 100) { parts = parts + 1; }
+        }
+        or (of(cp) != 0) { brk; }
+        or (cp == TEXT)  { loose = true; }
+        or (cp == EMOJI && parts == 1 && within(?table.EMOJI[0], $length_of(table.EMOJI), first)) {
+            c.width = 2;
+            loose   = true;
+        }
+
+        joined = cp == JOINER;
+        c.len  = c.len + took;
+    }
+    if (loose) { c.reach = parts * 2; }
+
+    ret c;
+}
+
+# the first part of a character: an emoji before what is joined to it, or all of one that has no parts
+# ---
+# s:   the character
+# n:   its bytes
+# ret: the bytes of the part, its marks among them
+pub fun part(s: *u8, n: usize) usize {
+    var cp: utf8.Codepoint = 0;
+    var i:  usize          = utf8.decode(s, n, ?cp);
+    if (i == 0)                    { ret n; }
+    if (is_flag(cp))               { ret i; }
+    if (i == n || !is_picture(cp)) { ret n; }
+
+    for (i < n) {
+        val took: usize = utf8.decode(?s[i], n - i, ?cp);
+        if (took == 0 || cp == JOINER || is_tone(cp)) { ret i; }
+        i = i + took;
+    }
+
+    ret n;
+}
+
 # the cells n bytes of utf-8 take, a malformed byte counting one as the
 # replacement character it is drawn as
 # ---
@@ -67,11 +191,9 @@ pub fun text(s: *u8, n: usize) i32 {
     var w: i32   = 0;
     var i: usize = 0;
     for (i < n) {
-        var cp:   utf8.Codepoint = 0;
-        var took: usize          = utf8.decode(?s[i], n - i, ?cp);
-        if (took == 0) { took = 1; }
-        w = w + of(cp)::i32;
-        i = i + took;
+        val c: Char = next(?s[i], n - i);
+        w = w + c.width::i32;
+        i = i + c.len;
     }
 
     ret w;
@@ -95,4 +217,49 @@ test text__sums_the_cells {
     # "a中é" then e and a combining acute
     val s: [9]u8 = "a\xE4\xB8\xAD\xC3\xA9e\xCC\x81";
     if (text(?s[0], 9) != 5) { ret 1; }
+}
+
+# whether a text is one character of a width and a reach
+#[testing]
+fun one(s: str, w: u8, reach: u8) bool {
+    val n: usize = str_len(s);
+    val c: Char  = next(s, n);
+
+    ret c.len == n && c.width == w && c.reach == reach;
+}
+
+test next__characters_of_several_code_points {
+    if (!one("a", 1, 0))                                { ret 1; }
+    if (!one("e\xCC\x81", 1, 0))                        { ret 2; }   # e and an acute
+    if (!one("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 2, 4)) { ret 3; }   # 👍🏽
+    if (!one("\xF0\x9F\x87\xAC\xF0\x9F\x87\xA7", 2, 4)) { ret 4; }   # 🇬🇧
+    if (!one("\xE2\x9A\xA0\xEF\xB8\x8F", 2, 2))         { ret 5; }   # ⚠️
+    if (!one("\xE2\x9A\xA0", 1, 0))                     { ret 6; }   # ⚠
+    if (!one("1\xEF\xB8\x8F\xE2\x83\xA3", 2, 2))        { ret 7; }   # 1️⃣
+    if (!one("\xE2\x98\x9D", 2, 2))                     { ret 11; }  # ☝
+    # 👨‍👩‍👧‍👦, ❤️‍🔥 and ❤‍🔥
+    if (!one("\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7\xE2\x80\x8D\xF0\x9F\x91\xA6", 2, 8)) { ret 8; }
+    if (!one("\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x94\xA5", 2, 4))                                                 { ret 9; }
+    if (!one("\xE2\x9D\xA4\xE2\x80\x8D\xF0\x9F\x94\xA5", 2, 4))                                                             { ret 10; }
+}
+
+test part__leaves_out_what_is_joined {
+    if (part("\xE2\x9D\xA4\xEF\xB8\x8F\xE2\x80\x8D\xF0\x9F\x94\xA5", 13) != 6) { ret 1; }  # ❤️‍🔥
+    if (part("\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD", 8) != 4)                      { ret 2; }  # 👍🏽
+    if (part("\xF0\x9F\x87\xAC\xF0\x9F\x87\xA7", 8) != 4)                      { ret 3; }  # 🇬🇧
+    if (part("e\xCC\x81", 3) != 3)                                             { ret 4; }
+}
+
+test next__stops_where_the_next_character_starts {
+    # two emoji, three halves of flags, a letter and a tone, and a letter joined to an emoji
+    if (next("\xF0\x9F\x91\xA8\xF0\x9F\x91\xA9", 8).len != 4)                  { ret 1; }
+    if (next("\xF0\x9F\x87\xAC\xF0\x9F\x87\xA7\xF0\x9F\x87\xAC", 12).len != 8) { ret 2; }
+    if (next("a\xF0\x9F\x8F\xBD", 5).len != 1)                                 { ret 3; }
+    if (next("a\xE2\x80\x8D\xF0\x9F\x91\xA9", 8).len != 4)                     { ret 4; }
+    # a control, a malformed byte, marks alone and nothing
+    if (next("\x07\xCC\x81", 3).len != 1 || next("\x07", 1).width != 0)          { ret 5; }
+    if (next("\xFF\xCC\x81", 3).len != 1 || next("\xFF", 1).width != 1)          { ret 6; }
+    if (next("\xCC\x81\xCC\x81z", 5).len != 4 || next("\xCC\x81", 2).width != 0) { ret 7; }
+    if (next("\t", 1).width != 1)                                                { ret 9; }
+    if (next("", 0).len != 0)                                                    { ret 8; }
 }

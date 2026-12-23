@@ -65,19 +65,23 @@ val WIDEST: i32 = 76;  # the columns a line of the question has at the most
 # n: its bytes
 # w: the line's columns
 fun line(s: *u8, n: usize, w: i32) usize {
-    if (width.text(s, n) <= w) { ret n; }
     var blank: usize = 0;
-    var i:     usize = 1;
-    for (i < n && width.text(s, i) <= w) {
+    var i:     usize = 0;
+    var x:     i32   = 0;
+    for (i < n) {
+        val c: width.Char = width.next(?s[i], n - i);
         if (s[i] == ' ') { blank = i; }
-        i = i + 1;
+        x = x + c.width::i32;
+        if (x > w) {
+            if (blank > 0) { ret blank; }
+            # no blank to break at, and a line takes one character at the least
+            if (i == 0) { ret c.len; }
+            ret i;
+        }
+        i = i + c.len;
     }
-    if (blank > 0) { ret blank; }
-    # no blank to break at: the last character that fits whole
-    i = i - 1;
-    for (i > 1 && (s[i] & 0xc0) == 0x80) { i = i - 1; }
-    if (i == 0) { i = 1; }
-    ret i;
+
+    ret n;
 }
 
 # set a text on lines of a width, drawing them when there is a ui to draw into

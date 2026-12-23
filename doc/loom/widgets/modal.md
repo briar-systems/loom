@@ -20,7 +20,9 @@ Uses types from [`loom.core.geom`](../core/geom.md), [`loom.core.ui`](../core/ui
 | Functions | |
 | :--- | :--- |
 | [`begin`](#begin) | open a modal of a size centered on the terminal, closed with end |
+| [`begin_at`](#begin_at) | open a modal over a rect of the caller's choosing, as a menu beside the pointer is |
 | [`dismissed`](#dismissed) | whether escape was pressed inside the modal, taking it |
+| [`outside`](#outside) | whether a button was pressed outside the modal's box, taking the press |
 | [`end`](#end) | close a modal begin opened |
 
 ---
@@ -68,6 +70,22 @@ the size is held inside the terminal, so a small terminal shows a smaller box.
 | `h` | rows, the lines counted |
 | **returns** | the open modal, its column of content open |
 
+### begin_at
+
+```mach
+pub fun begin_at(u: *loom.core.ui.Ui, key: str, title: str, rect: loom.core.geom.Rect) Modal
+```
+
+open a modal over a rect of the caller's choosing, as a menu beside the pointer is
+
+| Parameter | |
+| :--- | :--- |
+| `u` | the ui to draw into |
+| `key` | the modal's id |
+| `title` | the title in its top edge, or nil |
+| `rect` | the box, its lines counted |
+| **returns** | the open modal, its column of content open |
+
 ### dismissed
 
 ```mach
@@ -79,6 +97,20 @@ whether escape was pressed inside the modal, taking it
 | Parameter | |
 | :--- | :--- |
 | `u` | the ui the modal is in |
+| **returns** | it was pressed |
+
+### outside
+
+```mach
+pub fun outside(u: *loom.core.ui.Ui, m: Modal) bool
+```
+
+whether a button was pressed outside the modal's box, taking the press
+
+| Parameter | |
+| :--- | :--- |
+| `u` | the ui the modal is in |
+| `m` | the modal |
 | **returns** | it was pressed |
 
 ### end

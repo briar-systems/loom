@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # generate src/core/width/table.mach, the display width of every code point,
-# from two files of the unicode character database
+# from files of the unicode character database
 #
 #   python3 tools/width.py <ucd dir> > src/core/width/table.mach
 #
-# <ucd dir> holds UnicodeData.txt and EastAsianWidth.txt of one unicode
-# version, from https://www.unicode.org/Public/<version>/ucd/. the version is
+# <ucd dir> holds UnicodeData.txt, EastAsianWidth.txt, emoji/emoji-data.txt and
+# emoji/emoji-variation-sequences.txt of one unicode version, the last two without
+# their folder, from https://www.unicode.org/Public/<version>/ucd/. the version is
 # read from EastAsianWidth.txt's first line and written into the table. the
 # script reads only those files and the build reads only the table it writes,
 # so nothing is fetched at build time. rerun it and commit the table to move
@@ -18,6 +19,11 @@
 # medial vowels and final consonants U+1160..U+11FF and U+D7B0..U+D7FF, which
 # join the syllable before them. zero wins over wide. controls are left to the
 # library and everything else is one cell.
+#
+# three more tables say how code points join. PICTURE is what a zero width joiner
+# joins, the property Extended_Pictographic. EMOJI is what is one cell alone and
+# two when a variation selector asks for its emoji. HAND is those of them that take
+# a skin tone, which some terminals draw in two cells with nothing asked.
 
 import re
 import sys
@@ -80,6 +86,22 @@ def east_asian(path):
     return widths, version
 
 
+def having(path, prop):
+    out = set()
+    span = re.compile(r"^([0-9A-F]+)(?:\.\.([0-9A-F]+))?\s*;\s*" + prop + r"\b")
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = span.match(line)
+            if m:
+                out.update(range(int(m.group(1), 16), int(m.group(2) or m.group(1), 16) + 1))
+    return out
+
+
+def varied(path):
+    with open(path, encoding="utf-8") as f:
+        return {int(line.split()[0], 16) for line in f if re.match(r"[0-9A-F]+ FE0F\b", line)}
+
+
 def table(name, rs):
     rows = []
     for lo, hi in rs:
@@ -103,6 +125,10 @@ def main():
     zero.update(range(0xD7B0, 0xD800))
     wide = {cp for cp, w in widths.items() if w in ("W", "F")} - zero
 
+    picture = having(base + "/emoji-data.txt", "Extended_Pictographic")
+    hand = having(base + "/emoji-data.txt", "Emoji_Modifier_Base") - wide
+    emoji = varied(base + "/emoji-variation-sequences.txt") - wide
+
     z = ranges(zero)
     w = ranges(wide)
     out = sys.stdout
@@ -115,6 +141,12 @@ def main():
     out.write(table("ZERO", z))
     out.write("\n# code points that take two cells: east asian wide and fullwidth\n")
     out.write(table("WIDE", w))
+    out.write("\n# code points a zero width joiner joins into one emoji\n")
+    out.write(table("PICTURE", ranges(picture)))
+    out.write("\n# code points of one cell that take two when a variation selector asks for the emoji\n")
+    out.write(table("EMOJI", ranges(emoji)))
+    out.write("\n# those of them that take a skin tone, which some terminals draw in two cells alone\n")
+    out.write(table("HAND", ranges(hand)))
 
 
 main()

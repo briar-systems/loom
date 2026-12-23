@@ -2,12 +2,21 @@
 
 # loom.core.width
 
-display width: how many terminal cells a code point or a run of utf-8 takes
+display width: how many terminal cells a code point, a character or a run of utf-8 takes
 
 east asian wide and fullwidth characters take two cells, combining marks,
 format characters and joining jamo take none, and the rest take one, by the
 tables in loom.core.width.table that tools/width.py generates from the
 unicode character database. controls take none here: a cell never holds one.
+
+what a reader sees as one character can be several code points: a letter and
+its marks, a flag, or an emoji with a skin tone or joined from others. next
+finds where it ends and its cells, and whatever measures, draws or edits text
+goes by it, so all of them agree.
+
+terminals do not agree on every emoji. one may draw a family as one emoji and
+another as four. such a character is given the cells the newer ones draw it in,
+and says how far another may, so that the renderer can put right what follows.
 
 The directory's root module is [`loom.core.width`](../width.md).
 

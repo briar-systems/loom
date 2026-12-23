@@ -4,7 +4,8 @@
 
 a yes or no question in a modal
 
-the caller draws the dialog while its flag is set. y or n answer at once,
+the caller draws the dialog while its flag is set. a question too long for one line is
+set on several, broken at its blanks, so all of it is read before it is answered. y or n answer at once,
 the arrows and tab move between the two buttons, enter answers with the one
 lit, and escape answers no. no is lit when the dialog opens, so a stray
 enter never confirms.

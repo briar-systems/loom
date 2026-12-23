@@ -4,8 +4,8 @@
 
 cells: what one position of the terminal grid holds
 
-a cell holds one grapheme cluster as utf-8 (a base character and the marks
-combining with it), how many columns it takes, and its style. a wide
+a cell holds one character as utf-8 (a base and the marks combining with it, or
+an emoji of several parts), how many columns it takes, and its style. a wide
 character takes its own cell and the one after it, which holds no glyph and
 a width of 0, so a renderer skips it and a writer over either half clears
 the other.
@@ -40,7 +40,7 @@ Uses types from [`loom.core.color`](color.md).
 | `UNDERLINE` | `u8` | `8` |  |
 | `REVERSE` | `u8` | `16` |  |
 | `STRIKE` | `u8` | `32` |  |
-| `GLYPH` | `usize` | `16` | bytes of utf-8 a cell's cluster holds, the marks past it dropped |
+| `GLYPH` | `usize` | `40` | bytes of utf-8 a cell's character holds, room for the longest emoji, the marks past it dropped |
 
 ## Types
 
@@ -69,6 +69,7 @@ pub rec Cell {
     glyph: [GLYPH]u8;
     len:   u8;
     width: u8;
+    reach: u8;
     style: Style;
 }
 ```
@@ -77,9 +78,10 @@ one position of the grid
 
 | Field | Type | |
 | :--- | :--- | :--- |
-| `glyph` | `[GLYPH]u8` | the cluster's utf-8, len bytes of it |
+| `glyph` | `[GLYPH]u8` | the character's utf-8, len bytes of it |
 | `len` | `u8` | how many bytes of glyph hold it, 0 for the second half of a wide character |
 | `width` | `u8` | columns it takes: 1, 2 for a wide character, 0 for a wide character's second half |
+| `reach` | `u8` | the most columns a terminal may draw it in, 0 when all draw it in width |
 | `style` | `Style` | how it is drawn |
 
 ## Functions

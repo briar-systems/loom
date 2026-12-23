@@ -16,7 +16,7 @@ The directory's root module is [`loom.core`](../core.md).
 | [`buffer`](buffer.md) | the cell buffer: a grid of cells a frame draws into |
 | [`cell`](cell.md) | cells: what one position of the terminal grid holds |
 | [`color`](color.md) | colors: the terminal's default, its 16 named colors, the 256-color palette and 24-bit rgb, and how each degrades to what a terminal can show |
-| [`decode`](decode.md) | the input decoder: terminal bytes in, key presses and pastes out |
+| [`decode`](decode.md) | the input decoder: terminal bytes in, key presses, pointer events and pastes out |
 | [`geom`](geom.md) | geometry in cells: rects on the terminal grid and the arithmetic layout needs |
 | [`id`](id.md) | widget ids: 64-bit hashes of keys under a parent scope, never zero |
 | [`io`](io.md) | the host contract: what a frame reads in and what it hands back |
@@ -27,9 +27,9 @@ The directory's root module is [`loom.core`](../core.md).
 | [`state`](state.md) | state that outlives a frame, kept by widget id and type |
 | [`theme`](theme.md) | the theme: a palette of color roles and the lines boxes are drawn with |
 | [`ui`](ui.md) | the ui: one frame of input in, one buffer of cells and an output back |
-| [`width`](width.md) | display width: how many terminal cells a code point or a run of utf-8 takes |
+| [`width`](width.md) | display width: how many terminal cells a code point, a character or a run of utf-8 takes |
 
 | Directory | |
 | :--- | :--- |
-| [`width/`](width/README.md) | display width: how many terminal cells a code point or a run of utf-8 takes |
+| [`width/`](width/README.md) | display width: how many terminal cells a code point, a character or a run of utf-8 takes |
 

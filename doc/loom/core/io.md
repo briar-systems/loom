@@ -8,8 +8,9 @@ a session (loom.core.session) fills an Input from the terminal before each
 frame, and any other host may fill one itself: from a test, a recording or a
 terminal of its own. keys are decoded presses, a character as its code point
 and every other key as a KEY_ code above the last code point, so the two
-never collide. the Output says where the cursor belongs and whether another
-frame is wanted at once.
+never collide. the pointer arrives as events too: a press, a release, a move
+and a turn of the wheel, each at a cell. the Output says where the cursor
+belongs and whether another frame is wanted at once.
 
 Source: [`src/core/io.mach`](../../../src/core/io.mach)
 
@@ -18,6 +19,8 @@ Uses types from [`loom.core.render`](render.md).
 | Type | | |
 | :--- | :--- | :--- |
 | [`Key`](#key) | `rec` | one key press |
+| [`Act`](#act) | `def` | what a pointer event is |
+| [`Mouse`](#mouse) | `rec` | one pointer event |
 | [`Input`](#input) | `rec` | what the host gathered since the last frame |
 | [`Output`](#output) | `rec` | what the frame asks of the host |
 
@@ -51,6 +54,15 @@ Uses types from [`loom.core.render`](render.md).
 | `KEY_INSERT` | `u32` | `0x11000D` |  |
 | `KEY_DELETE` | `u32` | `0x11000E` |  |
 | `KEY_F1` | `u32` | `0x110011` | F2 to F12 follow it in order |
+| `PRESS` | `Act` | `0` | a button went down |
+| `RELEASE` | `Act` | `1` | a button came up |
+| `MOVE` | `Act` | `2` | the pointer moved, a button held or not |
+| `WHEEL_UP` | `Act` | `3` | the wheel turned one step away from the user |
+| `WHEEL_DOWN` | `Act` | `4` | the wheel turned one step toward the user |
+| `BUTTON_LEFT` | `u8` | `0` | pointer buttons, for Mouse.button |
+| `BUTTON_MIDDLE` | `u8` | `1` |  |
+| `BUTTON_RIGHT` | `u8` | `2` |  |
+| `BUTTON_NONE` | `u8` | `3` | no button: a move with none held, or the wheel |
 | `OPEN_FRAME` | `u8` | `1` | Output.open bits, one per stack a frame can leave unbalanced: a layout frame, an id scope, a layer or a clip |
 | `OPEN_ID` | `u8` | `2` |  |
 | `OPEN_LAYER` | `u8` | `4` |  |
@@ -74,6 +86,38 @@ one key press
 | `code` | `u32` | a code point, or a KEY_ code |
 | `mods` | `u8` | modifiers held, MOD_ bits. a ctrl-letter is the lowercase letter with MOD_CTRL |
 
+### Act
+
+```mach
+pub def Act: u8
+```
+
+what a pointer event is
+
+### Mouse
+
+```mach
+pub rec Mouse {
+    act:    Act;
+    button: u8;
+    mods:   u8;
+    clicks: u8;
+    x:      i32;
+    y:      i32;
+}
+```
+
+one pointer event
+
+| Field | Type | |
+| :--- | :--- | :--- |
+| `act` | `Act` | what happened |
+| `button` | `u8` | the button pressed, released or held through a move, BUTTON_NONE for none |
+| `mods` | `u8` | modifiers held, MOD_ bits |
+| `clicks` | `u8` | on a press, which in a run of presses of one button on one cell it is: 1, then 2 for a double click and 3 for a triple, as the host counts them |
+| `x` | `i32` | the column it happened at |
+| `y` | `i32` | the row it happened at |
+
 ### Input
 
 ```mach
@@ -82,6 +126,8 @@ pub rec Input {
     nkeys:  usize;
     paste:  *u8;
     npaste: usize;
+    mouse:  *Mouse;
+    nmouse: usize;
     cols:   i32;
     rows:   i32;
 }
@@ -95,6 +141,8 @@ what the host gathered since the last frame
 | `nkeys` | `usize` | how many keys |
 | `paste` | `*u8` | text pasted since the last frame, npaste bytes of utf-8, or nil |
 | `npaste` | `usize` | how many bytes of paste |
+| `mouse` | `*Mouse` | pointer events in order, nmouse of them |
+| `nmouse` | `usize` | how many pointer events |
 | `cols` | `i32` | the terminal's columns now |
 | `rows` | `i32` | the terminal's rows now |
 

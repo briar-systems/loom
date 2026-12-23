@@ -36,23 +36,23 @@ Source: [`src/core/color.mach`](../../../src/core/color.mach)
 
 | Name | Type | Value | |
 | :--- | :--- | :--- | :--- |
-| `DEFAULT` | `Color` | `Color.none{}` |  |
-| `BLACK` | `Color` | `Color.ansi{0}` |  |
-| `RED` | `Color` | `Color.ansi{1}` |  |
-| `GREEN` | `Color` | `Color.ansi{2}` |  |
-| `YELLOW` | `Color` | `Color.ansi{3}` |  |
-| `BLUE` | `Color` | `Color.ansi{4}` |  |
-| `MAGENTA` | `Color` | `Color.ansi{5}` |  |
-| `CYAN` | `Color` | `Color.ansi{6}` |  |
-| `WHITE` | `Color` | `Color.ansi{7}` |  |
-| `BRIGHT_BLACK` | `Color` | `Color.ansi{8}` |  |
-| `BRIGHT_RED` | `Color` | `Color.ansi{9}` |  |
-| `BRIGHT_GREEN` | `Color` | `Color.ansi{10}` |  |
-| `BRIGHT_YELLOW` | `Color` | `Color.ansi{11}` |  |
-| `BRIGHT_BLUE` | `Color` | `Color.ansi{12}` |  |
-| `BRIGHT_MAGENTA` | `Color` | `Color.ansi{13}` |  |
-| `BRIGHT_CYAN` | `Color` | `Color.ansi{14}` |  |
-| `BRIGHT_WHITE` | `Color` | `Color.ansi{15}` |  |
+| `DEFAULT` | `Color` | `Color.none{...}` |  |
+| `BLACK` | `Color` | `Color.ansi{...}` |  |
+| `RED` | `Color` | `Color.ansi{...}` |  |
+| `GREEN` | `Color` | `Color.ansi{...}` |  |
+| `YELLOW` | `Color` | `Color.ansi{...}` |  |
+| `BLUE` | `Color` | `Color.ansi{...}` |  |
+| `MAGENTA` | `Color` | `Color.ansi{...}` |  |
+| `CYAN` | `Color` | `Color.ansi{...}` |  |
+| `WHITE` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_BLACK` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_RED` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_GREEN` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_YELLOW` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_BLUE` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_MAGENTA` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_CYAN` | `Color` | `Color.ansi{...}` |  |
+| `BRIGHT_WHITE` | `Color` | `Color.ansi{...}` |  |
 
 ## Types
 

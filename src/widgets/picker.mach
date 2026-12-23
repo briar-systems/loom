@@ -101,7 +101,7 @@ fun narrow(u: *ui.Ui, k: *Kept) bool {
             did = true;
         }
         or (kp != nil && kp.code == io.KEY_BACKSPACE && kp.mods == 0) {
-            field.remove(?t, field.prev_cp(?t, t.len), t.len);
+            field.remove(?t, field.prev(?t, t.len), t.len);
             ui.take_at(u, i);
             did = true;
         }
