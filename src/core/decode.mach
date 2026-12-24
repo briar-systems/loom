@@ -235,6 +235,29 @@ fun sgr_mouse(final: u8, p: *u32, n: usize) Step {
     ret Step.event{Event.mouse{m}};
 }
 
+# the first and the last number the kitty keyboard protocol has for keys that write nothing,
+# which lie in unicode's private use area
+val KITTY_FIRST: u32 = 57344;
+val KITTY_LAST:  u32 = 63743;
+# the number of the keypad's 0, which every other key of the keypad follows
+val KITTY_KEYPAD: u32 = 57399;
+# the keys of the keypad in the order of their numbers
+val KITTY_KEYPAD_KEYS: [28]u32 = [28]u32{
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+',
+    io.KEY_ENTER, '=', ',',
+    io.KEY_LEFT, io.KEY_RIGHT, io.KEY_UP, io.KEY_DOWN, io.KEY_PAGE_UP, io.KEY_PAGE_DOWN, io.KEY_HOME, io.KEY_END, io.KEY_INSERT, io.KEY_DELETE
+};
+
+# the key a number of the kitty keyboard protocol's own stands for
+# ---
+# number: the number, from KITTY_FIRST to KITTY_LAST
+# mods:   the modifiers held
+# ret:    the step, skip for a key loom has no code for, such as caps lock
+fun kitty_key(number: u32, mods: u8) Step {
+    if (number < KITTY_KEYPAD || number - KITTY_KEYPAD >= $length_of(KITTY_KEYPAD_KEYS)::u32) { ret Step.skip{}; }
+    ret key(KITTY_KEYPAD_KEYS[number - KITTY_KEYPAD], mods);
+}
+
 # the key of a CSI sequence's final byte and parameters
 # ---
 # final: the final byte
@@ -256,11 +279,13 @@ fun csi_key(final: u8, p: *u32, n: usize) Step {
 
     if (final == 'u' && n >= 1) {
         val c: u32 = p[0];
-        if (c == 13)                   { ret key(io.KEY_ENTER, mods); }
-        if (c == 9)                    { ret key(io.KEY_TAB, mods); }
-        if (c == 27)                   { ret key(io.KEY_ESCAPE, mods); }
-        if (c == 127)                  { ret key(io.KEY_BACKSPACE, mods); }
-        if (c >= 0x20 && c < 0x110000) { ret key(c, mods); }
+        if (c == 13)  { ret key(io.KEY_ENTER, mods); }
+        if (c == 9)   { ret key(io.KEY_TAB, mods); }
+        if (c == 27)  { ret key(io.KEY_ESCAPE, mods); }
+        if (c == 127) { ret key(io.KEY_BACKSPACE, mods); }
+        # a private character is not one that somebody typed
+        if (c >= KITTY_FIRST && c <= KITTY_LAST) { ret kitty_key(c, mods); }
+        if (c >= 0x20 && c < 0x110000)           { ret key(c, mods); }
         ret Step.skip{};
     }
 
@@ -521,6 +546,29 @@ test next__controls_alt_and_utf8 {
     if (!is_key(?d, false, 'x', io.MOD_ALT))               { ret 7; }
     if (!is_key(?d, false, 0xE9, 0))                       { ret 8; }
     if (!is_key(?d, false, 'c', io.MOD_ALT | io.MOD_CTRL)) { ret 9; }
+
+    free(?d);
+}
+
+test next__keypad_of_the_kitty_protocol {
+    var a: allo.Allocator;
+    var d: Decoder;
+    val s: [_]u8 = "\x1b[57414u\x1b[57399u\x1b[57409u\x1b[57417;2u\x1b[57426u\x1b[13;2u";
+    if (!fed(?d, ?a, ?s[0], $length_of(s))) { ret 1; }
+
+    if (!is_key(?d, false, io.KEY_ENTER, 0))            { ret 2; }
+    if (!is_key(?d, false, '0', 0))                     { ret 3; }
+    if (!is_key(?d, false, '.', 0))                     { ret 4; }
+    if (!is_key(?d, false, io.KEY_LEFT, io.MOD_SHIFT))  { ret 5; }
+    if (!is_key(?d, false, io.KEY_DELETE, 0))           { ret 6; }
+    if (!is_key(?d, false, io.KEY_ENTER, io.MOD_SHIFT)) { ret 7; }
+
+    # caps lock and a volume key write nothing
+    val none: [_]u8 = "\x1b[57358u\x1b[57439u";
+    feed(?d, ?none[0], $length_of(none));
+    val lock:   Step = next(?d, false);
+    val volume: Step = next(?d, false);
+    if (!sel lock.skip || !sel volume.skip || pending(?d)) { ret 8; }
 
     free(?d);
 }

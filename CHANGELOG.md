@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
+### Fixed
+
+- With `Options.keys` the keys of the keypad arrive as what they stand for, where a terminal with the kitty keyboard protocol had them typed as invisible characters, enter among them (#16).
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
