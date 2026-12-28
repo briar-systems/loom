@@ -9,7 +9,9 @@
 #
 # each frame, poll waits for input up to a timeout, reads what came, decodes
 # it and asks the terminal its size, and draw diffs the frame's cells against
-# the screen and writes the change in one write. an ESC that may begin a
+# the screen and writes the change in one write. keys, pointer events and pastes
+# keep the order they came in: a poll gives a run of one of them, and what came
+# after it is for the next poll, which then does not wait. an ESC that may begin a
 # sequence is held a short while for the rest before it is taken as the
 # escape key. a resize shows in the next poll's size: there are no signals.
 #
@@ -32,7 +34,8 @@ use loom.core.decode;
 use loom.core.io;
 use loom.core.render;
 use allo: std.allocator;
-use vec:  std.collections.vector;
+use std.allocator.page;
+use vec: std.collections.vector;
 use std.system.capability;
 use std.system.os;
 use terr: std.terminal.error;
@@ -129,12 +132,28 @@ rec Press {
     clicks: u8;
 }
 
+# something that was read and that no poll gave out yet
+# ---
+# key:   a key
+# mouse: a pointer event
+# paste: pasted text, by how many bytes of the session's text it has
+tag Queued: u8 {
+    key:   io.Key;
+    mouse: io.Mouse;
+    paste: usize;
+}
+
 # a terminal taken over by enter
 # ---
 # a:     the allocator
 # dec:   the input decoder
+# queue: what was read, in the order it came
+# taken: how much of queue the polls gave out
+# text:  the pasted text of the queue, one paste after the other
+# read:  how much of text the polls gave out
 # keys:  this poll's keys
 # mouse: this poll's pointer events
+# paste: this poll's pasted text
 # last:  the last press, for counting clicks
 # ren:   the renderer, holding what the screen shows
 # caps:  what the terminal shows
@@ -146,8 +165,13 @@ rec Press {
 pub rec Session {
     a:     *allo.Allocator;
     dec:   decode.Decoder;
+    queue: vec.Vector[Queued];
+    taken: usize;
+    text:  vec.Vector[u8];
+    read:  usize;
     keys:  vec.Vector[io.Key];
     mouse: vec.Vector[io.Mouse];
+    paste: vec.Vector[u8];
     last:  Press;
     ren:   render.Renderer;
     caps:  Caps;
@@ -343,8 +367,13 @@ pub fun enter(s: *Session, a: *allo.Allocator, opts: Options) err[Error] {
     s.rows  = 0;
     s.caps  = capabilities();
     decode.init(?s.dec, a);
+    s.queue = vec.init[Queued](a);
+    s.taken = 0;
+    s.text  = vec.init[u8](a);
+    s.read  = 0;
     s.keys  = vec.init[io.Key](a);
     s.mouse = vec.init[io.Mouse](a);
+    s.paste = vec.init[u8](a);
     s.last  = Press{};
     render.init(?s.ren, a, s.caps.depth);
 
@@ -422,6 +451,9 @@ pub fun leave(s: *Session) {
         decode.free(?s.dec);
         vec.dnit[io.Key](?s.keys);
         vec.dnit[io.Mouse](?s.mouse);
+        vec.dnit[Queued](?s.queue);
+        vec.dnit[u8](?s.text);
+        vec.dnit[u8](?s.paste);
         render.free(?s.ren);
         s.a = nil;
     }
@@ -455,7 +487,22 @@ fun count_clicks(s: *Session, m: *io.Mouse, now: i64) {
     @l       = Press{at: now, button: m.button, x: m.x, y: m.y, clicks: n};
 }
 
-# move the decoder's events into this poll's keys and pointer events
+# move the pasted text the decoder has to the queue, also of a paste that has not ended
+# ---
+# s: the session
+fun queue_paste(s: *Session) {
+    if (s.dec.paste.len == 0) { ret; }
+
+    vec.push[Queued](?s.queue, Queued.paste{s.dec.paste.len});
+    var i: usize = 0;
+    for (i < s.dec.paste.len) {
+        vec.push[u8](?s.text, s.dec.paste.data[i]);
+        i = i + 1;
+    }
+    decode.take_paste(?s.dec);
+}
+
+# move the decoder's events to the queue
 # ---
 # s:    the session
 # idle: no more input is coming soon
@@ -465,12 +512,53 @@ fun drain(s: *Session, idle: bool) {
         if (sel st.wait) { brk; }
         or (sel st.skip) { cnt; }
         val ev: decode.Event = st.event;
-        if (sel ev.key) { vec.push[io.Key](?s.keys, ev.key); }
+        if (sel ev.key) { vec.push[Queued](?s.queue, Queued.key{ev.key}); }
         or (sel ev.mouse) {
             var m: io.Mouse = ev.mouse;
             if (m.act == io.PRESS) { count_clicks(s, ?m, now_ms()); }
-            vec.push[io.Mouse](?s.mouse, m);
+            vec.push[Queued](?s.queue, Queued.mouse{m});
         }
+        or { queue_paste(s); }
+    }
+}
+
+# whether two things that were read are of one kind
+# ---
+# a:   the one
+# b:   the other
+# ret: whether they are
+fun is_same_kind(a: *Queued, b: *Queued) bool {
+    ret sel a.key && sel b.key || sel a.mouse && sel b.mouse || sel a.paste && sel b.paste;
+}
+
+# make the run of one kind that is next in the queue this poll's input
+# ---
+# s: the session
+fun take_run(s: *Session) {
+    vec.clear[io.Key](?s.keys);
+    vec.clear[io.Mouse](?s.mouse);
+    vec.clear[u8](?s.paste);
+
+    val first: usize = s.taken;
+    for (s.taken < s.queue.len && is_same_kind(?s.queue.data[first], ?s.queue.data[s.taken])) {
+        val q: Queued = s.queue.data[s.taken];
+        if (sel q.key)   { vec.push[io.Key](?s.keys, q.key); }
+        if (sel q.mouse) { vec.push[io.Mouse](?s.mouse, q.mouse); }
+        if (sel q.paste) {
+            val end: usize = s.read + q.paste;
+            for (s.read < end) {
+                vec.push[u8](?s.paste, s.text.data[s.read]);
+                s.read = s.read + 1;
+            }
+        }
+        s.taken = s.taken + 1;
+    }
+
+    if (s.taken == s.queue.len) {
+        vec.clear[Queued](?s.queue);
+        vec.clear[u8](?s.text);
+        s.taken = 0;
+        s.read  = 0;
     }
 }
 
@@ -507,40 +595,57 @@ fun gather(s: *Session) err[Error] {
     }
 }
 
-# wait for input, decode it and ask the terminal its size
-#
-# returns once input has come or the timeout has passed. the input holds
-# pointers into the session, valid until the next poll.
-# ---
-# s:          the session
-# timeout_ms: milliseconds to wait at most, 0 to only look, negative to wait without limit
-# ret:        the frame's input, or a terminal call's failure
-pub fun poll(s: *Session, timeout_ms: i64) res[io.Input, Error] {
-    vec.clear[io.Key](?s.keys);
-    vec.clear[io.Mouse](?s.mouse);
-    decode.take_paste(?s.dec);
-
-    $if (capability.HAS_TERMINAL) {
+$if (capability.HAS_TERMINAL) {
+    # wait for input and move all of it to the queue
+    # ---
+    # s:          the session
+    # timeout_ms: milliseconds to wait at most, as poll takes it
+    # ret:        ok, or a terminal call's failure
+    fun read(s: *Session, timeout_ms: i64) err[Error] {
         var ready: terr.Ready = terr.Ready.ok{false};
         if (s.woken)       { ready = terminal.wait_input_with(s.wake, timeout_ms); }
         or                 { ready = terminal.wait_input(timeout_ms); }
-        if (sel ready.err) { ret res[io.Input, Error].err{Error.native{ready.err}}; }
+        if (sel ready.err) { ret err[Error].err{Error.native{ready.err}}; }
         if (ready.ok) {
             val g: err[Error] = gather(s);
-            if (sel g.err) { ret res[io.Input, Error].err{g.err}; }
+            if (sel g.err) { ret g; }
         }
 
         # a sequence cut short waits briefly for its rest, then is taken as it stands
         for (decode.pending(?s.dec)) {
             val more: terr.Ready = terminal.wait_input(ESC_MS);
-            if (sel more.err) { ret res[io.Input, Error].err{Error.native{more.err}}; }
+            if (sel more.err) { ret err[Error].err{Error.native{more.err}}; }
             if (!more.ok) {
                 drain(s, true);
                 brk;
             }
             val g2: err[Error] = gather(s);
-            if (sel g2.err) { ret res[io.Input, Error].err{g2.err}; }
+            if (sel g2.err) { ret g2; }
         }
+
+        # what there is of a paste that goes on is given out too
+        queue_paste(s);
+        ret err[Error].ok{};
+    }
+}
+
+# wait for input, decode it and ask the terminal its size
+#
+# returns once input has come or the timeout has passed. the input is a run of one
+# kind, keys, pointer events or pasted text, so that nothing overtakes what came before
+# it. when more was read, the next poll returns that at once. the input holds pointers
+# into the session, valid until the next poll.
+# ---
+# s:          the session
+# timeout_ms: milliseconds to wait at most, 0 to only look, negative to wait without limit
+# ret:        the frame's input, or a terminal call's failure
+pub fun poll(s: *Session, timeout_ms: i64) res[io.Input, Error] {
+    $if (capability.HAS_TERMINAL) {
+        if (s.queue.len == 0) {
+            val r: err[Error] = read(s, timeout_ms);
+            if (sel r.err) { ret res[io.Input, Error].err{r.err}; }
+        }
+        take_run(s);
 
         val sz: terr.Measured = terminal.size();
         if (sel sz.ok) {
@@ -562,7 +667,7 @@ pub fun poll(s: *Session, timeout_ms: i64) res[io.Input, Error] {
     }
 }
 
-# what was gathered since the last poll, with anything pushed since
+# what the last poll gave, with anything pushed since
 #
 # the input holds pointers into the session, valid until the next poll or push.
 # ---
@@ -576,9 +681,9 @@ pub fun input(s: *Session) io.Input {
     in.nmouse = s.mouse.len;
     in.cols   = s.cols;
     in.rows   = s.rows;
-    if (s.dec.paste.len > 0) {
-        in.paste  = s.dec.paste.data;
-        in.npaste = s.dec.paste.len;
+    if (s.paste.len > 0) {
+        in.paste  = s.paste.data;
+        in.npaste = s.paste.len;
     }
 
     ret in;
@@ -614,7 +719,7 @@ pub fun push_mouse(s: *Session, m: io.Mouse) {
 pub fun push_paste(s: *Session, text: *u8, n: usize) {
     var i: usize = 0;
     for (i < n) {
-        vec.push[u8](?s.dec.paste, text[i]);
+        vec.push[u8](?s.paste, text[i]);
         i = i + 1;
     }
 }
@@ -636,4 +741,44 @@ pub fun draw(s: *Session, b: *buffer.Buffer, cur: render.Cursor) err[Error] {
 # s: the session
 pub fun invalidate(s: *Session) {
     render.invalidate(?s.ren);
+}
+
+test poll__keeps_the_order_of_keys_pastes_and_clicks {
+    var a:  allo.Allocator;
+    var s:  Session;
+    val pe: err[allo.Error] = page.make(?a);
+    if (sel pe.err) { ret 7; }
+    decode.init(?s.dec, ?a);
+    s.queue = vec.init[Queued](?a);
+    s.text  = vec.init[u8](?a);
+    s.keys  = vec.init[io.Key](?a);
+    s.mouse = vec.init[io.Mouse](?a);
+    s.paste = vec.init[u8](?a);
+
+    # one read with a paste, an enter, a click, a key and the start of another paste
+    val read_text: [_]u8 = "\x1b[200~ab\x1b[201~\r\x1b[<0;5;3Mxy\x1b[200~cd";
+    decode.feed(?s.dec, ?read_text[0], $length_of(read_text));
+    drain(?s, false);
+    queue_paste(?s);
+
+    take_run(?s);
+    var in: io.Input = input(?s);
+    if (in.npaste != 2 || in.paste[0] != 'a' || in.nkeys != 0 || in.nmouse != 0) { ret 1; }
+    take_run(?s);
+    in = input(?s);
+    if (in.nkeys != 1 || in.keys[0].code != io.KEY_ENTER || in.npaste != 0) { ret 2; }
+    take_run(?s);
+    in = input(?s);
+    if (in.nmouse != 1 || in.mouse[0].x != 4 || in.nkeys != 0) { ret 3; }
+    take_run(?s);
+    in = input(?s);
+    if (in.nkeys != 2 || in.keys[1].code != 'y' || in.nmouse != 0 || in.npaste != 0) { ret 4; }
+    take_run(?s);
+    in = input(?s);
+    if (in.npaste != 2 || in.paste[1] != 'd' || s.queue.len != 0) { ret 5; }
+
+    # nothing is given out twice
+    take_run(?s);
+    in = input(?s);
+    if (in.npaste != 0 || in.nkeys != 0 || in.nmouse != 0) { ret 6; }
 }

@@ -13,7 +13,9 @@ enter changed, whatever it got through, so a caller pairs the two with
 
 each frame, poll waits for input up to a timeout, reads what came, decodes
 it and asks the terminal its size, and draw diffs the frame's cells against
-the screen and writes the change in one write. an ESC that may begin a
+the screen and writes the change in one write. keys, pointer events and pastes
+keep the order they came in: a poll gives a run of one of them, and what came
+after it is for the next poll, which then does not wait. an ESC that may begin a
 sequence is held a short while for the rest before it is taken as the
 escape key. a resize shows in the next poll's size: there are no signals.
 
@@ -44,7 +46,7 @@ Uses types from [`loom.core.buffer`](buffer.md), [`loom.core.color`](color.md), 
 | [`enter`](#enter) | take the terminal over |
 | [`leave`](#leave) | give the terminal back as enter found it and release what the session keeps |
 | [`poll`](#poll) | wait for input, decode it and ask the terminal its size |
-| [`input`](#input) | what was gathered since the last poll, with anything pushed since |
+| [`input`](#input) | what the last poll gave, with anything pushed since |
 | [`push_key`](#push_key) | add a key to what this poll gathered, as though the terminal had sent it |
 | [`push_mouse`](#push_mouse) | add a pointer event to what this poll gathered |
 | [`push_paste`](#push_paste) | add pasted text to what this poll gathered |
@@ -161,8 +163,13 @@ what the terminal can show, read from the environment
 pub rec Session {
     a:     *std.allocator.Allocator;
     dec:   loom.core.decode.Decoder;
+    queue: std.collections.vector.Vector[Queued];
+    taken: usize;
+    text:  std.collections.vector.Vector[u8];
+    read:  usize;
     keys:  std.collections.vector.Vector[loom.core.io.Key];
     mouse: std.collections.vector.Vector[loom.core.io.Mouse];
+    paste: std.collections.vector.Vector[u8];
     last:  Press;
     ren:   loom.core.render.Renderer;
     caps:  Caps;
@@ -180,8 +187,13 @@ a terminal taken over by enter
 | :--- | :--- | :--- |
 | `a` | `*std.allocator.Allocator` | the allocator |
 | `dec` | `loom.core.decode.Decoder` | the input decoder |
+| `queue` | `std.collections.vector.Vector[Queued]` | what was read, in the order it came |
+| `taken` | `usize` | how much of queue the polls gave out |
+| `text` | `std.collections.vector.Vector[u8]` | the pasted text of the queue, one paste after the other |
+| `read` | `usize` | how much of text the polls gave out |
 | `keys` | `std.collections.vector.Vector[loom.core.io.Key]` | this poll's keys |
 | `mouse` | `std.collections.vector.Vector[loom.core.io.Mouse]` | this poll's pointer events |
+| `paste` | `std.collections.vector.Vector[u8]` | this poll's pasted text |
 | `last` | `Press` | the last press, for counting clicks |
 | `ren` | `loom.core.render.Renderer` | the renderer, holding what the screen shows |
 | `caps` | `Caps` | what the terminal shows |
@@ -310,8 +322,10 @@ pub fun poll(s: *Session, timeout_ms: i64) res[loom.core.io.Input, Error]
 
 wait for input, decode it and ask the terminal its size
 
-returns once input has come or the timeout has passed. the input holds
-pointers into the session, valid until the next poll.
+returns once input has come or the timeout has passed. the input is a run of one
+kind, keys, pointer events or pasted text, so that nothing overtakes what came before
+it. when more was read, the next poll returns that at once. the input holds pointers
+into the session, valid until the next poll.
 
 | Parameter | |
 | :--- | :--- |
@@ -325,7 +339,7 @@ pointers into the session, valid until the next poll.
 pub fun input(s: *Session) loom.core.io.Input
 ```
 
-what was gathered since the last poll, with anything pushed since
+what the last poll gave, with anything pushed since
 
 the input holds pointers into the session, valid until the next poll or push.
 

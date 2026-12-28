@@ -35,7 +35,7 @@ Source: [`src/core.mach`](../../src/core.mach)
 | `Color` | `tag` | [`loom.core.color.Color`](core/color.md#color) | a cell's foreground or background |
 | `Style` | `rec` | [`loom.core.cell.Style`](core/cell.md#style) | how a cell is drawn |
 | `Key` | `rec` | [`loom.core.io.Key`](core/io.md#key) | one key press |
-| `Input` | `rec` | [`loom.core.io.Input`](core/io.md#input) | what the host gathered since the last frame |
+| `Input` | `rec` | [`loom.core.io.Input`](core/io.md#input) | what the host gathered for this frame |
 | `Output` | `rec` | [`loom.core.io.Output`](core/io.md#output) | what the frame asks of the host |
 | `Theme` | `rec` | [`loom.core.theme.Theme`](core/theme.md#theme) | a look: color roles and a line set |
 | `Session` | `rec` | [`loom.core.session.Session`](core/session.md#session) | a terminal taken over by enter |
