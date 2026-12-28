@@ -21,7 +21,7 @@ Uses types from [`loom.core.render`](render.md).
 | [`Key`](#key) | `rec` | one key press |
 | [`Act`](#act) | `def` | what a pointer event is |
 | [`Mouse`](#mouse) | `rec` | one pointer event |
-| [`Input`](#input) | `rec` | what the host gathered since the last frame |
+| [`Input`](#input) | `rec` | what the host gathered for this frame |
 | [`Output`](#output) | `rec` | what the frame asks of the host |
 
 | Functions | |
@@ -133,7 +133,8 @@ pub rec Input {
 }
 ```
 
-what the host gathered since the last frame
+what the host gathered for this frame. the lists do not say what came before what, so a
+session puts one kind in a frame, and what came after it in the next
 
 | Field | Type | |
 | :--- | :--- | :--- |

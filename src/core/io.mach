@@ -76,7 +76,8 @@ pub rec Mouse {
     y:      i32;
 }
 
-# what the host gathered since the last frame
+# what the host gathered for this frame. the lists do not say what came before what, so a
+# session puts one kind in a frame, and what came after it in the next
 # ---
 # keys:   key presses in order, nkeys of them
 # nkeys:  how many keys

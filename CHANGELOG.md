@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-28
+
+### Fixed
+
+- Keys, pastes and pointer events that are read at once reach the program in the order they came: a poll gives a run of one kind, and the next poll what came after it, without waiting. An enter right behind a paste came before it, so a chat box sent nothing (#18).
+
 ## [0.4.1] - 2026-12-24
 
 ### Fixed
